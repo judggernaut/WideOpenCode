@@ -10,13 +10,14 @@ import {
   type TextPart,
   mergeJsonRecords,
 } from "../../schema/index.js"
+import { Api } from "../../api.js"
 import { endpoint, type CompactOperation } from "../../route/client.js"
 import { Auth } from "../../route/auth.js"
 import { stripEffortUpdates } from "../../effort-updates.js"
 import { foldToolUpdates } from "../../tool-updates.js"
 import { Endpoint } from "../../route/endpoint.js"
 import { RequestExecutor } from "../../route/executor.js"
-import { HttpTransport } from "../../route/transport/index.js"
+import { HttpTransport } from "../../route/transport/http.js"
 import { OpenResponses } from "../open-responses.js"
 import { JsonObject, optionalNull, ProviderShared } from "../shared.js"
 import { Media } from "../../media.js"
@@ -89,7 +90,7 @@ export const make = (
   lowerTools: (request: LLMRequest) => Effect.Effect<ReadonlyArray<Record<string, unknown>>, AIError>,
 ): CompactOperation =>
   Effect.fn("ResponsesCompaction.execute")(function* (request, executor, options) {
-    const api = request.model.api
+    const api = Api.record(request.model.api)
     // The standalone compaction endpoint rejects effort updates (`configuration_update`). Every tool goes in
     // top-level `tools`: after compacting a history whose tools were only in `additional_tools`, small models lost
     // track of them more often.

@@ -1,12 +1,8 @@
 import { Effect, Option, Schema, SchemaGetter, Stream } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  HttpTransport,
-  type Transport,
-  type TransportExecution,
-  type TransportPrepareInput,
-} from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
   ContentPolicyError,
@@ -303,7 +299,7 @@ const signature = (metadata: ProviderMetadata | undefined, key: string) => {
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const steps: InputStep[] = []
-  const key = request.model.api.metadataKey ?? request.model.provider
+  const key = Api.record(request.model.api).metadataKey ?? request.model.provider
   const native = supportsSystemUpdates(request)
   // Updates since the last model step go out as one `system_input`, since Google accepts only one per turn.
   const held: SystemMessage[] = []
@@ -969,7 +965,7 @@ export const protocol = Protocol.make({
     event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      metadataKey: request.model.api.metadataKey ?? request.model.provider,
+      metadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       lifecycle: Lifecycle.initial(),
       hop: 0,
       hasToolCalls: false,

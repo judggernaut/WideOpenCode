@@ -3,12 +3,8 @@ import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import type { EndpointInput } from "../route/endpoint.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  HttpTransport,
-  type Transport,
-  type TransportExecution,
-  type TransportPrepareInput,
-} from "../route/transport/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { Transport, TransportExecution, TransportPrepareInput } from "../route/transport/index.js"
 import {
   AIError,
   InvalidProviderOutputError,
@@ -295,7 +291,7 @@ const lowerToolCall = (part: ToolCallPart, omitIds: boolean, metadataKey: string
 
 const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest) {
   const contents: GeminiContent[] = []
-  const metadataKey = request.model.api.metadataKey ?? request.model.provider
+  const metadataKey = Api.record(request.model.api).metadataKey ?? request.model.provider
   const omitCallIds = omitsFunctionCallIds(request.model.id)
   const legacyToolMedia = routesLegacyToolMedia(request.model.id)
   let pendingMedia: Array<GeminiInlineDataPart | typeof GeminiFileDataPart.Type> | undefined
@@ -877,7 +873,7 @@ export const protocol = Protocol.make({
     event: Schema.Union([Schema.instanceOf(NextRequest), GeminiEvent]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
-      providerMetadataKey: request.model.api.metadataKey ?? request.model.provider,
+      providerMetadataKey: Api.record(request.model.api).metadataKey ?? request.model.provider,
       hasToolCalls: false,
       lifecycle: Lifecycle.initial(),
       nextReasoningId: 0,
@@ -892,6 +888,6 @@ export const protocol = Protocol.make({
 const path = ({ request }: EndpointInput<GeminiBody>) => `/models/${request.model.id}:streamGenerateContent?alt=sse`
 
 /** The Gemini API, which any host binds with its own base URL and auth. */
-export const api = Api.http({ name: "gemini", kind: "language", protocol, path, transport })
+export const api = Api.http({ name: "generate-content", kind: "language", protocol, path, transport })
 
 export * as Gemini from "./gemini.js"

@@ -327,10 +327,8 @@ export class LanguageModel<
   declare protected readonly _ProviderOptions: Options
   readonly id: ModelID
   readonly provider: ProviderID
-  /** The API the model is reached through, with its host's base URL, auth and metadata key. */
-  // Bodies are erased once an API is built.
-  // oxlint-disable-next-line typescript-eslint/no-explicit-any
-  readonly api: Api.Http<string, Compact, any>
+  /** The API the model is reached through. */
+  readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
   readonly compatibility?: LanguageModelCompatibility
@@ -353,7 +351,7 @@ export class LanguageModel<
       provider: ProviderID.make(input.provider),
       api: input.api,
       // The API's options are a preset under the model's own.
-      options: mergeRequestOptions(apiOptions(input.api.options, input.id), input.options),
+      options: mergeRequestOptions(apiOptions((input.api as Api.Language).options, input.id), input.options),
       capabilities: input.capabilities,
       compatibility:
         input.compatibility === undefined ? undefined : LanguageModelCompatibility.make(input.compatibility),
@@ -375,8 +373,7 @@ export class LanguageModel<
 
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options>,
-    // oxlint-disable-next-line typescript-eslint/no-explicit-any
-    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.Http<string, Compact, any> },
+    patch: Partial<LanguageModel.Input<Compact>> & { readonly api: Api.LanguageApi<string, ProviderOptions, Compact> },
   ): LanguageModel<Options, Compact>
   static update<Options extends ProviderOptions, Compact extends CompactionOperations | undefined>(
     model: LanguageModel<Options, Compact>,
@@ -403,8 +400,7 @@ export namespace LanguageModel {
   export type ConstructorInput<Compact extends CompactionOperations | undefined = CompactionOperations | undefined> = {
     readonly id: ModelID
     readonly provider: ProviderID
-    // oxlint-disable-next-line typescript-eslint/no-explicit-any
-    readonly api: Api.Http<string, Compact, any>
+    readonly api: Api.LanguageApi<string, ProviderOptions, Compact>
     readonly options?: RequestOptions
     readonly capabilities?: Capabilities
     readonly compatibility?: LanguageModelCompatibility
@@ -449,15 +445,18 @@ export class CacheHint extends Schema.Class<CacheHint>("AI.CacheHint")({
 // parts, and the conversation tail so recent prefixes remain reusable during
 // tool loops.
 //
-// Pass `"none"` to opt out entirely (the legacy behavior). Pass the granular
-// object form to choose placements exactly; an object with only `ttl` keeps
-// the automatic placements and sets their lifetime. Routes without inline
-// markers send `ttl` as a request-level cache option where one exists.
+// Pass `"none"` to opt out entirely (the legacy behavior). In the object form,
+// a key that is set replaces that placement (`false` turns it off) and an
+// omitted key keeps the automatic placement, so `{ tools: false }` is
+// `"auto"` without the tools breakpoint and `{ ttl }` is `"auto"` with that
+// lifetime. Routes without inline markers send `ttl` as a request-level cache
+// option where one exists.
 export const CachePolicyObject = Schema.Struct({
   tools: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Boolean),
   messages: Schema.optional(
     Schema.Union([
+      Schema.Literal(false),
       Schema.Literal("latest-user-message"),
       Schema.Literal("latest-assistant"),
       Schema.Struct({ tail: Schema.Natural }),

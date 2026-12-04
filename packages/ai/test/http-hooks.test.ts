@@ -58,28 +58,29 @@ const providerCalls: Record<string, Call> = {
       { model: openai.model("text-embedding-3-small", { api: "openai-embeddings" }), values: ["hello"] },
       { middleware },
     ),
+  "video.generate": (ai, middleware) => ai.video.generate({ model: video, prompt: "A balloon" }, { middleware }),
+  "video.stream": (ai, middleware) => ai.video.stream({ model: video, prompt: "A balloon" }, { middleware }),
   "video.start": (ai, middleware) => ai.video.start({ model: video, prompt: "A balloon" }, { middleware }),
   "video.status": (ai, middleware) => ai.video.status(video, "job", { middleware }),
   "video.result": (ai, middleware) => ai.video.result(video, "job", { middleware }),
   "video.cancel": (ai, middleware) => ai.video.cancel(video, "job", { middleware }),
-  "experimental.speech.generate": (ai, middleware) =>
-    ai.experimental.speech.generate(
+  "speech.generate": (ai, middleware) =>
+    ai.speech.generate(
       { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
       { middleware },
     ),
-  "experimental.speech.stream": (ai, middleware) =>
-    ai.experimental.speech.stream(
+  "speech.stream": (ai, middleware) =>
+    ai.speech.stream(
       { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
       { middleware },
     ),
-  "experimental.transcription.generate": (ai, middleware) =>
-    ai.experimental.transcription.generate({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.stream": (ai, middleware) =>
-    ai.experimental.transcription.stream({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.start": (ai, middleware) =>
-    ai.experimental.transcription.start({ model: transcription, audio }, { middleware }),
-  "experimental.transcription.resume": (ai, middleware) =>
-    ai.experimental.transcription.resume(transcription, { transcriptID: "tr_1" }, { middleware }),
+  "transcription.generate": (ai, middleware) =>
+    ai.transcription.generate({ model: transcription, audio }, { middleware }),
+  "transcription.stream": (ai, middleware) => ai.transcription.stream({ model: transcription, audio }, { middleware }),
+  "transcription.start": (ai, middleware) => ai.transcription.start({ model: transcription, audio }, { middleware }),
+  "transcription.status": (ai, middleware) => ai.transcription.status(transcription, "tr_1", { middleware }),
+  "transcription.result": (ai, middleware) => ai.transcription.result(transcription, "tr_1", { middleware }),
+  "transcription.cancel": (ai, middleware) => ai.transcription.cancel(transcription, "tr_1", { middleware }),
 }
 
 // No provider request of their own: request builders, local folds and asset helpers. Downloads use the asset's own
@@ -87,6 +88,8 @@ const providerCalls: Record<string, Call> = {
 const local = [
   "bytes",
   "base64",
+  "dataUrl",
+  "chunks",
   "materialize",
   "file",
   "write",
@@ -97,8 +100,8 @@ const local = [
   "decision.request",
   "embedding.request",
   "video.request",
-  "experimental.speech.request",
-  "experimental.transcription.request",
+  "speech.request",
+  "transcription.request",
   "dispose",
 ]
 
@@ -143,7 +146,7 @@ describe("fetch middleware", () => {
       )
       await ai.dispose()
       expect(unhooked).toEqual([])
-      // A route that can't do the operation (no queued image route ships, xAI can't cancel) fails before any request.
+      // A route that can't do the operation (no queued image route ships, xAI and AssemblyAI can't cancel) fails before any request.
       if (error instanceof AIError && error.reason._tag === "UnsupportedOperation") return
       expect(hooked.length).toBeGreaterThan(0)
     })
