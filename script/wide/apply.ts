@@ -169,44 +169,26 @@ const EDITS: Edit[] = [
   },
 
   // ----- Desktop: auto-update feed -> this fork's GitHub releases -----
+  // Every channel's publish config comes from updateFeed(). electron-updater's GitHub provider
+  // always requests one byte range at a time, so upstream's useMultipleRangeRequest
+  // workaround for its own update service is not needed here.
   {
     file: "packages/desktop/electron-builder.config.ts",
-    find: `        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/dev/desktop/opencode/",
-          channel: "latest",
-        },`,
-    replace: `        publish: {
-          provider: "github",
-          owner: "${OWNER}",
-          repo: "${REPO}",
-        },`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/beta/desktop/opencode/",
-          channel: "latest",
-        },`,
-    replace: `        publish: {
-          provider: "github",
-          owner: "${OWNER}",
-          repo: "${REPO}",
-        },`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/latest/desktop/opencode/",
-          channel: "latest",
-        },`,
-    replace: `        publish: {
-          provider: "github",
-          owner: "${OWNER}",
-          repo: "${REPO}",
-        },`,
+    find: `function updateFeed(feed: "dev" | "beta" | "latest") {
+  return {
+    provider: "generic",
+    url: \`https://opencode.ai/update/api/\${feed}/desktop/opencode/\`,
+    channel: "latest",
+    useMultipleRangeRequest: false,
+  }
+}`,
+    replace: `function updateFeed(feed: "dev" | "beta" | "latest") {
+  return {
+    provider: "github",
+    owner: "${OWNER}",
+    repo: "${REPO}",
+  }
+}`,
   },
 
   // ----- Desktop: runtime app identity -----

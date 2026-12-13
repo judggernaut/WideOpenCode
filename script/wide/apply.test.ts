@@ -28,21 +28,20 @@ test("overlay preserves packaging options, updates each feed and is idempotent",
     }
 
     const original = await Bun.file(path.join(dir, configFile)).text()
-    let config = original.replaceAll('packageName: "wideopencode', 'packageName: "opencode')
-    for (const [channel, feed] of [
-      ["dev", "dev"],
-      ["beta", "beta"],
-      ["prod", "latest"],
-    ]) {
-      config = config.replace(
-        new RegExp(`(case "${channel}":[\\s\\S]*?publish: )\\{[\\s\\S]*?\\}`),
-        `$1{
-          provider: "generic",
-          url: "https://opencode.ai/update/api/${feed}/desktop/opencode/",
-          channel: "latest",
-        }`,
+    const config = original
+      .replaceAll('packageName: "wideopencode', 'packageName: "opencode')
+      .replace(
+        /function updateFeed\([^)]*\) \{[\s\S]*?\n\}/,
+        `function updateFeed(feed: "dev" | "beta" | "latest") {
+  return {
+    provider: "generic",
+    url: \`https://opencode.ai/update/api/\${feed}/desktop/opencode/\`,
+    channel: "latest",
+    useMultipleRangeRequest: false,
+  }
+}`,
       )
-    }
+    expect(config).toContain("https://opencode.ai/update/api/")
     await Bun.write(path.join(dir, configFile), config)
     const title = (await Bun.file(path.join(dir, titleFile)).text()).replace(
       ">WideOpenCode</title>",
@@ -57,7 +56,8 @@ test("overlay preserves packaging options, updates each feed and is idempotent",
     }
 
     const updated = await Bun.file(path.join(dir, configFile)).text()
-    expect(updated.match(/provider: "github"/g)).toHaveLength(3)
+    expect(updated.match(/provider: "github",\s*owner: "judggernaut",\s*repo: "WideOpenCode",/g)).toHaveLength(1)
+    expect(updated.match(/publish: (?!updateFeed\()/g)).toBeNull()
     expect(updated).not.toContain("https://opencode.ai/update/api/")
     expect(updated.match(/packageName: "wideopencode(?:-dev|-beta)?",/g)).toHaveLength(3)
     expect(updated.match(/fpm: \[[\s\S]*?\]/g)).toEqual(original.match(/fpm: \[[\s\S]*?\]/g))
