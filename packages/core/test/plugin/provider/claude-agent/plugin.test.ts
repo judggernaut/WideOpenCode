@@ -1,5 +1,5 @@
 import { Message, SystemPart } from "@opencode/ai/effect"
-import type { LanguageModelV3 } from "@ai-sdk/provider"
+import type { LanguageModelV3, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
@@ -10,10 +10,10 @@ import { RequestKind } from "@opencode/core/plugin/provider/claude-agent/languag
 import { ClaudeSystemPrompt } from "@opencode/core/plugin/provider/claude-agent/language-model/system-prompt"
 import { ClaudeIntegration } from "@opencode/core/plugin/provider/claude-agent/integration"
 import { ClaudeProvider } from "@opencode/core/plugin/provider/claude-agent/provider"
+import { ClaudeContextCapsPlugin } from "@opencode/core/plugin/provider/claude-context-caps"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
-import { Environment, makeFiles } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+import { Environment } from "@opencode/core/environment/index"
 import { Integration } from "@opencode/core/integration"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
@@ -122,16 +122,7 @@ describe("ClaudeAgentPlugin", () => {
   it.live("skips where opencode cannot start local processes", () =>
     Effect.gen(function* () {
       const claude = FakeClaude.make([])
-      yield* addPlugin(FakeIO.make({ claude })).pipe(
-        Effect.provideService(
-          Environment.Service,
-          Environment.Service.of({
-            id: Environment.localID,
-            files: makeFiles({ spawner: EnvironmentUnavailable.spawner }),
-            spawner: EnvironmentUnavailable.spawner,
-          }),
-        ),
-      )
+      yield* addPlugin(FakeIO.make({ claude })).pipe(Effect.provideService(Environment.Service, Environment.bare()))
       const providers = yield* Provider.Service
       const integrations = yield* Integration.Service
       expect(yield* providers.get(ClaudeProvider.ID)).toBeUndefined()
@@ -223,6 +214,71 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(models, opus).limit.context).toBe(1_000_000)
       expect(find(models, opus).cost).toEqual(price)
       expect(claude.runs).toHaveLength(0)
+    }),
+  )
+
+  it.live("names a model the way other providers do, and leaves raw IDs and custom names alone", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      const bedrock = "us.anthropic.claude-opus-4-6-v1"
+      yield* store.set("models", {
+        models: [
+          { id: "opus", name: "Opus 5.5", efforts: [] },
+          { id: "fable", name: "Fable", efforts: [] },
+          { id: "sonnet[1m]", name: "Sonnet 4.6 (1M context)", efforts: [] },
+          { id: bedrock, name: bedrock, efforts: [] },
+          { id: "work", name: "Work model", efforts: [] },
+        ],
+      })
+      yield* connect
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const models = yield* claudeModels
+      expect(find(models, "opus").name).toBe("Claude Opus 5.5")
+      expect(find(models, "fable").name).toBe("Claude Fable")
+      expect(find(models, "sonnet[1m]").name).toBe("Claude Sonnet 4.6 (1M context)")
+      expect(find(models, bedrock).family).toBe(Model.Family.make("claude-opus"))
+      expect(find(models, bedrock).name).toBe(bedrock)
+      expect(find(models, "work").name).toBe("Work model")
+    }),
+  )
+
+  it.live("applies Claude context caps to subscription aliases and resolved IDs without prices", () =>
+    Effect.gen(function* () {
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, ClaudeContextCapsPlugin.id))
+      const store = yield* storage
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
+        editor.models.update(Provider.ID.anthropic, Model.ID.make("claude-next-1"), (model) => {
+          model.family = Model.Family.make("claude-next")
+          model.cost = price
+        })
+      })
+      const large = { efforts: [], contextWindow: 1_000_000 }
+      yield* store.set("models", {
+        models: [
+          { ...large, id: "opus", name: "Opus" },
+          { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
+          { ...large, id: "work", name: "Work", resolvedModel: "claude-fable-5-1" },
+          { ...large, id: "custom", name: "Opus" },
+          { ...large, id: "preview", name: "Preview", resolvedModel: "claude-next-1" },
+          { id: "haiku", name: "Custom", efforts: [], resolvedModel: "my-gateway-model" },
+          { id: "us.anthropic.claude-3-5-haiku-20241022", name: "Legacy", efforts: [] },
+        ],
+      })
+      yield* connect
+      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const models = yield* claudeModels
+      expect(find(models, "opus").family).toBe(Model.Family.make("claude-opus"))
+      expect(find(models, "sonnet[1m]").family).toBe(Model.Family.make("claude-sonnet"))
+      expect(find(models, "work").family).toBe(Model.Family.make("claude-fable"))
+      expect(find(models, "haiku").family).toBe(Model.Family.make("claude-haiku"))
+      expect(find(models, "us.anthropic.claude-3-5-haiku-20241022").family).toBe(Model.Family.make("claude-haiku"))
+      expect(find(models, "preview").family).toBe(Model.Family.make("claude-next"))
+      expect(find(models, "preview").cost).toEqual([])
+      expect(find(models, "preview").limit.context).toBe(432_000)
+      expect(find(models, "work").limit.context).toBe(432_000)
+      expect(find(models, "custom").limit.context).toBe(1_000_000)
     }),
   )
 
@@ -344,6 +400,59 @@ describe("ClaudeAgentPlugin deleted sessions", () => {
       yield* sessions.remove(session.id)
       yield* Effect.promise(() => claude.runs[0]!.closed)
       yield* eventually(store.scan({ prefix: "" }), (saved) => saved.entries.every((entry) => entry.key === "models"))
+      claude.check()
+    }),
+  )
+})
+
+describe("ClaudeAgentPlugin idle subagents", () => {
+  it.live("a subagent's process stops once it goes idle with no background work left", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make(
+        [
+          FakeClaude.expectStartup(),
+          FakeClaude.expectTurn(),
+          FakeClaude.expectTurn({ index: 1 }),
+          FakeClaude.expectInterrupt(),
+        ],
+        { probes: true },
+      )
+      yield* addPlugin(FakeIO.make({ claude }))
+      const location = yield* Location.Service
+      const sessions = yield* Session.Service
+      const hooks = yield* PluginHooks.Service
+      const parent = yield* sessions.create({ location: { directory: location.directory } })
+      const child = yield* sessions.create({ parentID: parent.id })
+      const aisdk = yield* AISDK.Service
+      const sdk = yield* aisdk.runSDK({
+        model: Model.Info.make({
+          ...Model.Info.default(ClaudeProvider.ID, haiku.id),
+          modelID: haiku.id,
+          package: Provider.aisdk(ClaudeProvider.PACKAGE),
+        }),
+        package: ClaudeProvider.PACKAGE,
+        options: {},
+      })
+      const model: LanguageModelV3 = sdk.sdk.languageModel("haiku")
+      const reply = (prompt: LanguageModelV3Prompt) =>
+        Effect.promise(() =>
+          model
+            .doStream({ prompt, headers: { [RequestKind.SESSION_HEADER]: child.id, [RequestKind.HEADER]: "primary" } })
+            .then((result) => TestSessions.collect(result.stream)),
+        )
+      yield* reply(TestSessions.prompt("Remember the marker COPPER-OTTER. Reply only with that marker."))
+
+      // Its shell will wake it again, so the next request reaches the same process.
+      yield* hooks.trigger("session", "experimental.idle", {
+        sessionID: child.id,
+        background: [{ kind: "shell", sessionID: child.id, shellID: "shell-a", command: "sleep 60" }],
+      })
+      yield* reply(TestSessions.followup())
+      expect(claude.runs).toHaveLength(1)
+
+      // The idle timeout is minutes away, so only the idle hook can have stopped it.
+      yield* hooks.trigger("session", "experimental.idle", { sessionID: child.id, background: [] })
+      yield* Effect.promise(() => claude.runs[0]!.closed)
       claude.check()
     }),
   )

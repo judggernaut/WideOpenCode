@@ -78,77 +78,14 @@ for (const channel of ["dev", "beta", "prod"]) {
   }
 }
 
-// WideOpenCode feature: the subagent graph side panel (a built-in GUI plugin). We own these files entirely; the two
-// registration lines in gui-plugins main.ts and renderer.ts are reasserted by EDITS below.
-const SUBAGENTS_FILES = ["index.ts", "graph.tsx", "graph.css", "graph.stories.tsx", "panel.tsx", "renderer.tsx", "i18n/en.ts", "README.md"]
-for (const file of SUBAGENTS_FILES) {
-  OVERLAY[`wide/overlay/gui-plugins/subagents/${file}`] = `packages/gui-plugins/src/subagents/${file}`
+// Rune discovers built-in plugins from plugin.toml; no host registration edits are needed.
+for (const file of ["plugin.toml", "init.js", "panel.js", "locales/en.json"]) {
+  OVERLAY[`wide/overlay/desktop/plugins/subagents/${file}`] = `packages/desktop/plugins/subagents/${file}`
 }
 
 // Targeted, line-level edits to upstream-owned files. Keep each `find` string
 // long enough to be unique within its file.
 const EDITS: Edit[] = [
-  // ----- WideOpenCode feature: register the subagent graph built-in GUI plugin -----
-  // The plugin's own files are owned via OVERLAY above; these four edits re-insert its registration into the two
-  // upstream index files after each sync. Additive (replace contains find), so apply.ts stays idempotent.
-  {
-    file: "packages/gui-plugins/src/renderer.ts",
-    find: `import goal from "./goal"
-import goalRenderer from "./goal/renderer"`,
-    replace: `import goal from "./goal"
-import goalRenderer from "./goal/renderer"
-import subagents from "./subagents"
-import subagentsRenderer from "./subagents/renderer"`,
-  },
-  {
-    file: "packages/gui-plugins/src/renderer.ts",
-    find: `  goal: { ...goal, windowEntry: eager(goalRenderer) },
-})`,
-    replace: `  goal: { ...goal, windowEntry: eager(goalRenderer) },
-  subagents: { ...subagents, windowEntry: eager(subagentsRenderer) },
-})`,
-  },
-  {
-    file: "packages/gui-plugins/src/main.ts",
-    find: `import sources from "./sources"
-import goal from "./goal"`,
-    replace: `import sources from "./sources"
-import goal from "./goal"
-import subagents from "./subagents"`,
-  },
-  {
-    file: "packages/gui-plugins/src/main.ts",
-    find: `  sources,
-  goal,
-})`,
-    replace: `  sources,
-  goal,
-  subagents,
-})`,
-  },
-  // The gui-plugins README embeds both builtins lists; script/sdk-docs.ts (run by `bun run lint`) fails if they drift
-  // from the source, so the plugin's registration is mirrored here too.
-  {
-    file: "packages/gui-plugins/README.md",
-    find: `  "microsoft-office": microsoftOffice,
-  sources,
-  goal,
-})`,
-    replace: `  "microsoft-office": microsoftOffice,
-  sources,
-  goal,
-  subagents,
-})`,
-  },
-  {
-    file: "packages/gui-plugins/README.md",
-    find: `  goal: { ...goal, windowEntry: eager(goalRenderer) },
-})`,
-    replace: `  goal: { ...goal, windowEntry: eager(goalRenderer) },
-  subagents: { ...subagents, windowEntry: eager(subagentsRenderer) },
-})`,
-  },
-
   // ----- CLI: rename the command/binary to `wideopencode` -----
   {
     file: "packages/cli/script/build.ts",
@@ -237,44 +174,26 @@ import subagents from "./subagents"`,
   },
 
   // ----- Desktop: auto-update feed -> this fork's GitHub releases -----
+  // Every channel's publish config comes from updateFeed(). electron-updater's GitHub provider
+  // always requests one byte range at a time, so upstream's useMultipleRangeRequest
+  // workaround for its own update service is not needed here.
   {
     file: "packages/desktop/electron-builder.config.ts",
-    find: `        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/dev/desktop/opencode/",
-          channel: "latest",
-        },`,
-    replace: `        publish: {
-          provider: "github",
-          owner: "${OWNER}",
-          repo: "${REPO}",
-        },`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/beta/desktop/opencode/",
-          channel: "latest",
-        },`,
-    replace: `        publish: {
-          provider: "github",
-          owner: "${OWNER}",
-          repo: "${REPO}",
-        },`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        publish: {
-          provider: "generic",
-          url: "https://opencode.ai/update/api/latest/desktop/opencode/",
-          channel: "latest",
-        },`,
-    replace: `        publish: {
-          provider: "github",
-          owner: "${OWNER}",
-          repo: "${REPO}",
-        },`,
+    find: `function updateFeed(feed: "dev" | "beta" | "latest") {
+  return {
+    provider: "generic",
+    url: \`https://opencode.ai/update/api/\${feed}/desktop/opencode/\`,
+    channel: "latest",
+    useMultipleRangeRequest: false,
+  }
+}`,
+    replace: `function updateFeed(feed: "dev" | "beta" | "latest") {
+  return {
+    provider: "github",
+    owner: "${OWNER}",
+    repo: "${REPO}",
+  }
+}`,
   },
 
   // ----- Desktop: runtime app identity -----

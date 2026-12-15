@@ -1,0 +1,20 @@
+{
+  "title": "Subagents",
+  "description": "Open this session's subagent graph with live token and cost totals",
+  "command": "Show subagent graph",
+  "category": "Session",
+  "loading": "Loading sessions…",
+  "error": "Could not load sessions",
+  "empty": "No session data",
+  "session": "session",
+  "running": "Running",
+  "succeeded": "Done",
+  "failed": "Failed",
+  "interrupted": "Stopped",
+  "idle": "Queued",
+  "nodes.one": "{{count}} node",
+  "nodes.other": "{{count}} nodes",
+  "running.count": "{{count}} running",
+  "tokens": "tok",
+  "breakdown": "Input {{input}} · output {{output}} · reasoning {{reasoning}} · cache {{read}} read / {{write}} write"
+}
