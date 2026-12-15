@@ -34,10 +34,26 @@ fn wordmark_parts(s: &dyn EggHost, p: &Pal, width: f32, top: Option<f32>, dark: 
     let k = stage.k as f32;
     let at = [(stage.x - bx) as f32, (stage.y - by) as f32];
     // The egg's parts come and go at once: their motion is the egg's own.
-    let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes();
+    // WideOpenCode: room on the left for "wide", so the row centres all of "wideopencode". See script/wide/apply.ts.
+    let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).ml((bw * 108.0 / 234.0) as f32).instant_changes();
     let (stem, weak) = letter_colors(p);
     let (stem, weak) = (stem.alpha(stem.a * 0.16), weak.alpha(weak.a * 0.16));
     let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
+    // WideOpenCode: "wide", in upstream's blocks and units, to the left of its "opencode". See script/wide/apply.ts.
+    boxed = boxed.child({
+        // x, y, w, h in the logo's units from the left of the "w"; `true` for a counter's lower half.
+        const WIDE: [(f32, f32, f32, f32, bool); 19] = [
+            (0., 6., 6., 24., false), (12., 12., 6., 18., false), (24., 6., 6., 24., false), (0., 30., 30., 6., false), (6., 18., 6., 12., true), (18., 18., 6., 12., true),
+            (36., 0., 6., 6., false), (36., 12., 6., 24., false),
+            (48., 6., 18., 6., false), (66., 0., 6., 36., false), (48., 12., 6., 24., false), (54., 30., 12., 6., false), (54., 18., 12., 12., true),
+            (78., 6., 24., 6., false), (78., 12., 6., 24., false), (96., 12., 6., 12., false), (84., 18., 12., 6., false), (84., 30., 18., 6., false), (84., 24., 18., 6., true),
+        ];
+        let mut wide = el().key("wordmark-wide").absolute(at[0] - 108.0 * k, at[1]).size(102.0 * k, 42.0 * k).dir(rune::Direction::Ltr).a11y_hidden();
+        for (x, y, w, h, counter) in WIDE {
+            wide = wide.child(el().absolute(x * k, y * k).size(w * k, h * k).fill(if counter { weak } else { stem }));
+        }
+        wide
+    });
     // While the egg draws the letters (or the board stands in for them), the page's own hide at
     // once, in the frame the egg's show: never both, never a fade between.
     boxed = boxed.child(match live {
@@ -160,6 +176,8 @@ fn rest_geo(width: f32, top: Option<f32>, dark: bool) -> Geo {
     let span = 0.8 * (width - 48.0).min(720.0);
     let content = (width - 48.0).min(880.0);
     let x = 24.0 + (width - 48.0 - content) / 2.0 + (content - span) / 2.0;
+    // WideOpenCode: `span` is all of "wideopencode"; upstream's "opencode" is its last 234 of 342 units.
+    let (x, span) = (x + span * 108.0 / 342.0, span * 234.0 / 342.0);
     let y = f64::from(top.unwrap_or(0.0));
     Geo { panel: [0.0, 0.0, width, 0.0], logo: [x, y, span, span * 42.0 / 234.0], composer: None, wrap: None, radius: f64::from(opencode_ui::style::COMPOSER_RADIUS), dark }
 }

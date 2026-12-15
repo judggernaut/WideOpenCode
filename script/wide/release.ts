@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 import { appendFile } from "node:fs/promises"
 
-export function releasePlan(version: unknown, tags: string[], tag?: string) {
+// `force` builds a version whose tag is already published: a rebuild that adds or replaces assets on the
+// existing release, or a dry run that publishes nothing.
+export function releasePlan(version: unknown, tags: string[], tag?: string, force = false) {
   if (typeof version !== "string" || !/^2\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
     throw new Error(`Expected a stable 2.x version, received ${JSON.stringify(version)}`)
   }
@@ -11,7 +13,7 @@ export function releasePlan(version: unknown, tags: string[], tag?: string) {
     throw new Error(`Invalid release tag: ${JSON.stringify(name)}`)
   }
 
-  return { version, tag: name, release: !tags.includes(name) }
+  return { version, tag: name, release: force || !tags.includes(name) }
 }
 
 if (import.meta.main) {
@@ -25,7 +27,12 @@ if (import.meta.main) {
   )
   if (result.exitCode !== 0) throw new Error(`Could not list releases: ${result.stderr.toString()}`)
 
-  const plan = releasePlan(version, result.stdout.toString().trim().split("\n"), process.env.WIDE_TAG)
+  const plan = releasePlan(
+    version,
+    result.stdout.toString().trim().split("\n"),
+    process.env.WIDE_TAG,
+    process.env.WIDE_FORCE === "true",
+  )
   console.log(JSON.stringify(plan))
   if (process.env.GITHUB_OUTPUT) {
     await appendFile(

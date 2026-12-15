@@ -65,27 +65,31 @@ wideopencode
 
 ### Desktop
 
-Installers live on the [releases page](../../releases/latest):
+The desktop app is on the [releases page](../../releases/latest), for macOS:
 
 | Platform | File |
 | --- | --- |
 | macOS, Apple Silicon | `wideopencode-desktop-mac-arm64.dmg` |
 | macOS, Intel | `wideopencode-desktop-mac-x64.dmg` |
-| Windows | `wideopencode-desktop-win-x64.exe` |
-| Linux | `wideopencode-desktop-linux-x86_64.AppImage` (or `.deb` / `.rpm`) |
+
+Releases after 2.5.1 ship upstream's new native desktop app in place of the Electron one. There is no
+Windows or Linux desktop build of it yet; `v2.5.1-wide` is the last release with those installers. The
+CLI is released for every platform as before.
 
 Note that the desktop app and the CLI are separate downloads. On macOS the CLI is
 `wideopencode-darwin-arm64`, which is a plain command line executable, not the app.
 
-The builds are **unsigned** (a fork has no Apple or Windows signing certificates). macOS will say the
-app is damaged or from an unidentified developer. That is the quarantine flag, not a broken download.
-Clear it once and the app opens:
+The builds are **not signed with a Developer ID** (a fork has no Apple signing certificate). macOS
+will say the app is damaged or from an unidentified developer. That is the quarantine flag, not a
+broken download. Clear it once and the app opens:
 
 ```sh
 xattr -cr /Applications/WideOpenCode.app
 ```
 
-On Windows, SmartScreen will warn: choose **More info**, then **Run anyway**.
+The app does not update itself. To update, download the new build from the releases page. An
+installed 2.5.1 or older will not move to the new app on its own, and its settings are not carried
+over.
 
 ## Quick start
 
@@ -189,10 +193,10 @@ rather than the harness's rules.
 | Upstream | WideOpenCode |
 | --- | --- |
 | `opencode` command | `wideopencode` |
-| OpenCode title, product name, app id | WideOpenCode |
-| opencode.ai update feed | this repo's GitHub releases |
-| upstream app icons | WideOpenCode logo |
-| signed and notarized desktop | unsigned (a fork has no certificates) |
+| OpenCode app name, app id, profile folder, logo | WideOpenCode (menus and dialogs inside the app still say OpenCode) |
+| opencode.ai update feed | no in-app update; builds come from this repo's GitHub releases |
+| upstream app icon | WideOpenCode logo |
+| signed and notarized desktop | ad-hoc signed (a fork has no certificates) |
 
 ### What we do not touch
 

@@ -1,12 +1,18 @@
 name: wide-release
 
-# Builds WideOpenCode CLI binaries and unsigned desktop installers and attaches
-# them to a GitHub release. The desktop auto-updater points at this repo's
-# releases (configured in packages/desktop/electron-builder.config.ts).
+# Builds the WideOpenCode CLI binaries and the WideOpenCode desktop app (the Rune
+# desktop in packages/desktop, built under this fork's name) and attaches them to
+# a GitHub release.
 #
-# Desktop artifacts are unsigned: macOS builds are ad-hoc signed (users must run
-# `xattr -cr /Applications/WideOpenCode.app` after install) and Windows builds
-# are unsigned (SmartScreen will warn).
+# The CLI is the release: it is published as soon as the CLI build succeeds. The
+# desktop builds are attached when they succeed, and a failed desktop build never
+# blocks publication. Run the workflow again with `rebuild` to add or replace the
+# assets of a release that already exists.
+#
+# Desktop builds are macOS only for now (see MAINTENANCE.md). They are ad-hoc
+# signed, so users must run `xattr -cr /Applications/WideOpenCode.app` after
+# installing. The app's self-updater is switched off by the overlay: new builds
+# come from this repo's releases.
 
 on:
   push:
@@ -25,6 +31,14 @@ on:
         required: false
       prerelease:
         description: "Mark as pre-release"
+        type: boolean
+        default: false
+      rebuild:
+        description: "Build even if the release exists, and add or replace its assets"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Build everything from the branch this run is started on, publish nothing"
         type: boolean
         default: false
 
@@ -47,7 +61,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          # A dry run builds the branch it was started on, so a change to this pipeline can be
+          # rehearsed before it merges. Everything else builds main.
+          ref: ${{ inputs.dry_run && github.ref || 'main' }}
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -63,6 +79,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WIDE_VERSION: ${{ inputs.version }}
           WIDE_TAG: ${{ inputs.tag }}
+          WIDE_FORCE: ${{ inputs.rebuild || inputs.dry_run }}
         run: |
           bun run script/wide/release.ts
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -118,34 +135,38 @@ jobs:
           path: release
           retention-days: 3
 
+  # The Rune desktop (packages/desktop), built with upstream's own macOS build script. That script
+  # takes the app's name, bundle id, icon and bundled CLI from the environment, so the rebrand
+  # below needs no edit to an upstream file.
   desktop:
     needs: [plan, cli]
+    if: needs.plan.outputs.release == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - host: macos-15
-            target: darwin-arm64
-            platform_flag: --mac --arm64
-            install_flags: ""
-          - host: macos-15
-            target: darwin-x64
-            platform_flag: --mac --x64
-            install_flags: --cpu=*
-          - host: windows-latest
-            target: windows-x64
-            platform_flag: --win
-            install_flags: ""
-          - host: ubuntu-latest
-            target: linux-x64
-            platform_flag: --linux
-            install_flags: ""
-    runs-on: ${{ matrix.host }}
-    timeout-minutes: 90
+          - target: darwin-arm64
+            arch: arm64
+            triple: aarch64-apple-darwin
+          - target: darwin-x64
+            arch: x64
+            triple: x86_64-apple-darwin
+    runs-on: macos-26
+    timeout-minutes: 180
     env:
-      # Real Developer ID signing + notarization when the Apple certificate secret exists.
-      WIDE_SIGN_MAC: ${{ secrets.APPLE_CERTIFICATE && '1' || '' }}
-      WIDE_NOTARIZE_MAC: ${{ secrets.APPLE_API_KEY_P8 && '1' || '' }}
+      OPENCODE_RUNE_VERSION: ${{ needs.plan.outputs.version }}
+      # `stable` is upstream's production configuration. It also selects the feeds the app's
+      # browser and office sidecar engines are downloaded from on first use.
+      OPENCODE_RUNE_BUILD_CHANNEL: stable
+      OPENCODE_RUNE_APP_NAME: WideOpenCode
+      OPENCODE_RUNE_EXECUTABLE: WideOpenCode
+      OPENCODE_RUNE_BUNDLE_ID: ai.wideopencode.desktop
+      # The shim that lets an Electron install update itself into the Rune app. Upstream ships it
+      # for its own signed cutover; this fork's builds are ad-hoc signed and installed by hand.
+      OPENCODE_RUNE_SQUIRREL_BRIDGE: "0"
+      # Upstream's faster release profile (thin LTO), which fits a hosted runner.
+      OPENCODE_RUNE_PROFILE: release-thin
+      OPENCODE_RUNE_TARGET: ${{ matrix.triple }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -156,65 +177,93 @@ jobs:
           name: cli-dist
           path: packages/cli/dist
 
+      # The runner's folders are not known where the job's `env` is read, so the two paths every
+      # later step uses are set here.
+      - name: Set paths
+        run: |
+          echo "APP=$RUNNER_TEMP/app/WideOpenCode.app" >> "$GITHUB_ENV"
+          echo "CLI=$GITHUB_WORKSPACE/packages/cli/dist/cli-${{ matrix.target }}/bin/wideopencode" >> "$GITHUB_ENV"
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
+      - name: Verify WideOpenCode overlay (fail closed)
+        run: bun run script/wide/verify.ts
 
-      - name: Import Apple signing certificate
-        if: ${{ runner.os == 'macOS' && env.WIDE_SIGN_MAC != '' }}
-        uses: apple-actions/import-codesign-certs@v2
-        with:
-          keychain: build
-          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
-          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-
-      - name: Write notarization API key
-        if: ${{ runner.os == 'macOS' && env.WIDE_NOTARIZE_MAC != '' }}
-        env:
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-        run: printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/apple-api-key.p8"
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile ${{ matrix.install_flags }}
-
-      - name: Install rpm (linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm
-
-      - name: Build renderer + main
+      - name: Install Rust toolchain
         working-directory: packages/desktop
-        run: bun run build
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
-          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
-          OPENCODE_CHANNEL: prod
-          OPENCODE_TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install
+          rustup target add "$OPENCODE_RUNE_TARGET"
+          if [ "${{ matrix.arch }}" = x64 ]; then command -v nasm > /dev/null || brew install nasm; fi
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: wide-cargo-${{ runner.os }}-${{ hashFiles('packages/desktop/Cargo.lock') }}
+          restore-keys: wide-cargo-${{ runner.os }}-
+
+      - name: Build WideOpenCode.app
+        working-directory: packages/desktop
+        run: |
+          chmod +x "$CLI"
+          apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
+          # OPENCODE_RUNE_CLI_BIN bundles this fork's CLI as the app's server. Without it the build
+          # script downloads upstream's CLI from npm.
+          OPENCODE_RUNE_CLI_BIN="$CLI" \
+            OPENCODE_RUNE_ICON="$GITHUB_WORKSPACE/wide/icons/prod/icon.icns" \
+            apps/desktop/scripts/build-app.sh "$RUNNER_TEMP/app"
+
+      - name: Check the bundle
+        run: |
+          plist="$APP/Contents/Info.plist"
+          value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
+          [ "$(value CFBundleIdentifier)" = ai.wideopencode.desktop ]
+          [ "$(value CFBundleName)" = WideOpenCode ]
+          [ "$(value CFBundleExecutable)" = WideOpenCode ]
+          [ "$(value CFBundleShortVersionString)" = "$OPENCODE_RUNE_VERSION" ]
+          test -x "$APP/Contents/MacOS/WideOpenCode"
+          test -x "$APP/Contents/Resources/opencode-cli"
+          # No Electron cutover shim, and a signature that verifies.
+          test ! -e "$APP/Contents/Frameworks/Squirrel.framework"
+          codesign --verify --deep --strict "$APP"
+
+      - name: Run the bundle
+        # The Intel build cannot run on this Apple Silicon runner.
+        if: matrix.arch == 'arm64'
+        run: |
+          [ "$("$APP/Contents/MacOS/WideOpenCode" --version)" = "opencode-rune $OPENCODE_RUNE_VERSION (stable)" ]
+          # The bundled server is this fork's CLI: only it describes itself this way.
+          "$APP/Contents/Resources/opencode-cli" --help | grep -q "WideOpenCode"
+          OPENCODE_RUNE_SMOKE_HEADLESS=1 packages/desktop/apps/desktop/scripts/smoke-app.sh "$APP"
 
       - name: Package
-        working-directory: packages/desktop
-        run: npx electron-builder ${{ matrix.platform_flag }} --publish never --config electron-builder.config.ts
-        env:
-          OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
-          OPENCODE_CHANNEL: prod
-          OPENCODE_TARGET: ${{ matrix.target }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.APPLE_CERTIFICATE && 'true' || 'false' }}
-          CSC_KEYCHAIN: ${{ secrets.APPLE_CERTIFICATE && 'build' || '' }}
-          APPLE_API_KEY: ${{ runner.temp }}/apple-api-key.p8
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          out="$RUNNER_TEMP/dist"
+          name="wideopencode-desktop-mac-${{ matrix.arch }}"
+          mkdir -p "$out"
+          /usr/bin/ditto -c -k --norsrc --keepParent "$APP" "$out/$name.zip"
+          stage=$(mktemp -d)
+          /usr/bin/ditto "$APP" "$stage/WideOpenCode.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname WideOpenCode -srcfolder "$stage" -ov -format UDZO "$out/$name.dmg"
+          ls -la "$out"
 
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
-          path: packages/desktop/dist/*
+          path: ${{ runner.temp }}/dist/*
           retention-days: 3
 
   release:
     needs: [plan, cli, desktop]
+    # Publishes on the CLI build alone. `!cancelled()` lets the job run when a desktop build failed
+    # or was skipped; the assets of the desktop builds that did succeed are attached.
+    if: ${{ !cancelled() && needs.plan.outputs.release == 'true' && needs.cli.result == 'success' && inputs.dry_run != true }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -225,21 +274,29 @@ jobs:
         run: |
           mkdir -p release
           cp artifacts/cli-release/* release/
-          # Only the top level of each desktop artifact (installers, zips, latest*.yml).
-          # -maxdepth 2 excludes unpacked app dirs and the cli-dist tree.
-          find artifacts -maxdepth 2 -type f \
-            \( -name '*.dmg' -o -name '*.zip' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name 'latest*.yml' \) \
-            -exec cp -n {} release/ \;
+          # Only the top level of each desktop artifact (disk images and zips).
+          # -maxdepth 2 excludes the cli-dist tree.
+          find artifacts -maxdepth 2 -type f \( -name '*.dmg' -o -name '*.zip' \) -exec cp -n {} release/ \;
           ls -la release
 
-      - name: Create release
+      - name: Create or update the release
         env:
           GH_TOKEN: ${{ secrets.WIDE_SYNC_TOKEN }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
           RELEASE_TAG: ${{ needs.plan.outputs.tag }}
           RELEASE_SHA: ${{ needs.plan.outputs.sha }}
           PRERELEASE: ${{ inputs.prerelease || false }}
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
         run: |
+          desktop=$(find release -name 'wideopencode-desktop-*' | wc -l | tr -d ' ')
+          if [[ "$DESKTOP_RESULT" != "success" ]]; then
+            echo "::warning::Desktop builds ended as '$DESKTOP_RESULT'; publishing with $desktop desktop asset(s). Run this workflow again with rebuild to add the rest."
+          fi
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            # A rebuild: the release stays as it is and its assets are added or replaced.
+            gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
           args=()
           if [[ "$PRERELEASE" == "true" ]]; then args+=(--prerelease); fi
           gh release create "$RELEASE_TAG" release/* \

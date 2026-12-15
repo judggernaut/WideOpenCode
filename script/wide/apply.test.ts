@@ -6,20 +6,20 @@ import { EDITS, OVERLAY, promptFiles } from "./apply"
 
 const root = path.resolve(import.meta.dir, "../..")
 
-test("overlay preserves packaging options, updates each feed and is idempotent", async () => {
+const updaterFile = "packages/desktop/features/updater/src/host.rs"
+const dirsFile = "packages/desktop/apps/desktop/src/workspace/system/dirs.rs"
+const pluginManifest = "packages/desktop/plugins/subagent-graph/plugin.toml"
+
+test("overlay turns the desktop's self-updater off, moves its profile, restores owned files and is idempotent", async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "wide-overlay-"))
   const files = new Set([
     "script/wide/apply.ts",
     "script/wide/verify.ts",
-    ".github/release/entitlements/desktop.plist",
-    ".github/release/entitlements/desktop-cli.plist",
     ...EDITS.map((edit) => edit.file),
     ...Object.keys(OVERLAY),
     ...Object.values(OVERLAY),
     ...promptFiles(),
   ])
-  const configFile = "packages/desktop/electron-builder.config.ts"
-  const titleFile = "packages/desktop/src/renderer/index.html"
 
   try {
     for (const file of files) {
@@ -27,27 +27,17 @@ test("overlay preserves packaging options, updates each feed and is idempotent",
       await cp(path.join(root, file), path.join(dir, file))
     }
 
-    const original = await Bun.file(path.join(dir, configFile)).text()
-    const config = original
-      .replaceAll('packageName: "wideopencode', 'packageName: "opencode')
-      .replace(
-        /function updateFeed\([^)]*\) \{[\s\S]*?\n\}/,
-        `function updateFeed(feed: "dev" | "beta" | "latest") {
-  return {
-    provider: "generic",
-    url: \`https://opencode.ai/update/api/\${feed}/desktop/opencode/\`,
-    channel: "latest",
-    useMultipleRangeRequest: false,
-  }
-}`,
-      )
-    expect(config).toContain("https://opencode.ai/update/api/")
-    await Bun.write(path.join(dir, configFile), config)
-    const title = (await Bun.file(path.join(dir, titleFile)).text()).replace(
-      ">WideOpenCode</title>",
-      ">OpenCode</title>",
-    )
-    await Bun.write(path.join(dir, titleFile), title)
+    // Put the copy back the way an upstream merge leaves it: every anchored edit undone, and a file this fork owns
+    // outright missing.
+    for (const edit of EDITS) {
+      const file = path.join(dir, edit.file)
+      const text = await Bun.file(file).text()
+      expect(text).toContain(edit.replace)
+      await Bun.write(file, text.replace(edit.replace, edit.find))
+    }
+    expect(await Bun.file(path.join(dir, updaterFile)).text()).not.toContain("WIDE_SELF_UPDATE")
+    expect(await Bun.file(path.join(dir, dirsFile)).text()).toContain('"rune-opencode"')
+    await rm(path.join(dir, pluginManifest))
 
     for (const script of ["apply", "verify"]) {
       const result = Bun.spawnSync([process.execPath, `script/wide/${script}.ts`], { cwd: dir })
@@ -55,13 +45,23 @@ test("overlay preserves packaging options, updates each feed and is idempotent",
       expect(result.exitCode).toBe(0)
     }
 
-    const updated = await Bun.file(path.join(dir, configFile)).text()
-    expect(updated.match(/provider: "github",\s*owner: "judggernaut",\s*repo: "WideOpenCode",/g)).toHaveLength(1)
-    expect(updated.match(/publish: (?!updateFeed\()/g)).toBeNull()
-    expect(updated).not.toContain("https://opencode.ai/update/api/")
-    expect(updated.match(/packageName: "wideopencode(?:-dev|-beta)?",/g)).toHaveLength(3)
-    expect(updated.match(/fpm: \[[\s\S]*?\]/g)).toEqual(original.match(/fpm: \[[\s\S]*?\]/g))
-    expect(await Bun.file(path.join(dir, titleFile)).text()).toContain("<title data-sm>WideOpenCode</title>")
+    // The updater's start decision answers "never starts" before it reads anything else, exactly once.
+    const updater = await Bun.file(path.join(dir, updaterFile)).text()
+    expect(updater.match(/const WIDE_SELF_UPDATE: bool = false;/g)).toHaveLength(1)
+    expect(updater).toMatch(
+      /pub fn start_decision\(\) -> Decision \{\n    static DECISION: OnceLock<Decision> = OnceLock::new\(\);\n    \/\/ WideOpenCode[^\n]*\n    const WIDE_SELF_UPDATE: bool = false;\n    if !WIDE_SELF_UPDATE \{\n        return Decision::Headless;\n    \}/,
+    )
+
+    // The profile folder is this fork's own, in release and debug builds.
+    const dirs = await Bun.file(path.join(dir, dirsFile)).text()
+    expect(dirs).toContain('const APP_ID: &str = "rune-wideopencode";')
+    expect(dirs).toContain('const DEBUG_APP_ID: &str = "rune-wideopencode.debug";')
+    expect(dirs).not.toContain('"rune-opencode"')
+
+    // A file this fork owns outright comes back byte for byte.
+    expect(await Bun.file(path.join(dir, pluginManifest)).text()).toBe(
+      await Bun.file(path.join(root, "wide/overlay/desktop-plugins/subagent-graph/plugin.toml")).text(),
+    )
 
     const snapshot = await Promise.all([...files].map((file) => Bun.file(path.join(dir, file)).arrayBuffer()))
     const repeated = Bun.spawnSync([process.execPath, "script/wide/apply.ts"], { cwd: dir })
@@ -71,17 +71,17 @@ test("overlay preserves packaging options, updates each feed and is idempotent",
     const after = await Promise.all([...files].map((file) => Bun.file(path.join(dir, file)).arrayBuffer()))
     expect(after).toEqual(snapshot)
 
-    const manifest = "wide/overlay/desktop/plugins/subagents/plugin.toml"
-    await rm(path.join(dir, manifest))
-    const missingOverlay = Bun.spawnSync([process.execPath, "script/wide/apply.ts"], { cwd: dir })
-    expect(missingOverlay.exitCode).not.toBe(0)
-    expect(missingOverlay.stderr.toString()).toContain(manifest)
-    await cp(path.join(root, manifest), path.join(dir, manifest))
-
-    await Bun.write(path.join(dir, titleFile), title.replace(">OpenCode</title>", ">Changed upstream title</title>"))
+    // An upstream refactor that removes an anchor stops the sync instead of shipping a build that updates itself
+    // from upstream.
+    await Bun.write(
+      path.join(dir, updaterFile),
+      updater
+        .replace(EDITS.find((edit) => edit.file === updaterFile)!.replace, "pub fn start_decision() -> Decision {")
+        .replace("pub fn start_decision() -> Decision {", "pub fn start_decision_renamed() -> Decision {"),
+    )
     const missing = Bun.spawnSync([process.execPath, "script/wide/apply.ts"], { cwd: dir })
     expect(missing.exitCode).not.toBe(0)
-    expect(missing.stderr.toString()).toContain(`Anchor not found in ${titleFile}`)
+    expect(missing.stderr.toString()).toContain(`Anchor not found in ${updaterFile}`)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

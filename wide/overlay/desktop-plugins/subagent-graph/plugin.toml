@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "subagent-graph"
+name = "Subagent graph"
+version = "0.1.0"
+contract = "1.15"
+description = "A live graph of the session and the subagents it spawned, with each one's status, run time, tokens and cost"
+entry = "init.js"
