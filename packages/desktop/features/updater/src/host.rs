@@ -187,6 +187,11 @@ pub fn shared_enabled() -> bool {
 
 pub fn start_decision() -> Decision {
     static DECISION: OnceLock<Decision> = OnceLock::new();
+    // WideOpenCode: no self-update. See script/wide/apply.ts.
+    const WIDE_SELF_UPDATE: bool = false;
+    if !WIDE_SELF_UPDATE {
+        return Decision::Headless;
+    }
     let Some(cfg) = crate::registered_config() else {
         return decide_now(config::env("RUNE_DIRS_ROOT").is_some(), false);
     };

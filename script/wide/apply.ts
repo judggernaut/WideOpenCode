@@ -14,9 +14,6 @@ import path from "node:path"
 
 const root = path.resolve(import.meta.dir, "../..")
 
-const OWNER = "judggernaut"
-const REPO = "WideOpenCode"
-
 // WideOpenCode is a pass-through in system-prompt space: the harness imposes no
 // behavioral rules of its own. Every prompt template below is replaced with this
 // single line, so the user's own instructions (messages, AGENTS.md, environment)
@@ -61,23 +58,6 @@ const OVERLAY: Record<string, string> = {
   "wide/DISCLAIMER.md": "DISCLAIMER.md",
 }
 
-// Desktop icon sets (binary). Regenerate with assets/wideopencode-appicon.svg.
-const ICON_FILES = [
-  "32x32.png",
-  "64x64.png",
-  "128x128.png",
-  "128x128@2x.png",
-  "dock.png",
-  "icon.png",
-  "icon.icns",
-  "icon.ico",
-]
-for (const channel of ["dev", "beta", "prod"]) {
-  for (const file of ICON_FILES) {
-    OVERLAY[`wide/icons/${channel}/${file}`] = `packages/desktop/icons/${channel}/${file}`
-  }
-}
-
 // WideOpenCode feature: the subagent graph, a built-in desktop plugin (Lane A, Psychoscript JS). We own the folder
 // entirely, and the desktop build embeds every `packages/desktop/plugins/<id>/` that has a `plugin.toml`, so copying the
 // files is all it takes: there is no upstream file to edit. See wide/SUBAGENT-GRAPH.md.
@@ -119,299 +99,113 @@ const EDITS: Edit[] = [
     replace: `description: "WideOpenCode command line interface",`,
   },
 
-  // ----- Desktop: product identity -----
+  // ----- Desktop (Rune): the self-updater never starts -----
+  // A release build reads OpenCode's update service (`config::DEFAULT_SERVICE_URL`) and trusts only OpenCode's
+  // signing identity, so a WideOpenCode build left alone would be offered, and could install, the official
+  // OpenCode app over itself. This fork has no update service of its own: new builds come from its GitHub
+  // releases. `Decision::Headless` is rune-update's "the updater never starts" answer, which also turns the
+  // app's update controls off. Additive (replace contains find), so apply.ts stays idempotent.
   {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `const APP_IDS = {
-  dev: "ai.opencode.desktop.dev",
-  beta: "ai.opencode.desktop.beta",
-  prod: "ai.opencode.desktop",
-} as const`,
-    replace: `const APP_IDS = {
-  dev: "ai.wideopencode.desktop.dev",
-  beta: "ai.wideopencode.desktop.beta",
-  prod: "ai.wideopencode.desktop",
-} as const`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `artifactName: "opencode-desktop-\${os}-\${arch}.\${ext}",`,
-    replace: `artifactName: "wideopencode-desktop-\${os}-\${arch}.\${ext}",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        productName: "OpenCode Dev",`,
-    replace: `        productName: "WideOpenCode Dev",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        productName: "OpenCode Beta",`,
-    replace: `        productName: "WideOpenCode Beta",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        productName: "OpenCode",`,
-    replace: `        productName: "WideOpenCode",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `      name: "OpenCode",`,
-    replace: `      name: "WideOpenCode",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        protocols: { name: "OpenCode Beta", schemes: ["opencode"] },`,
-    replace: `        protocols: { name: "WideOpenCode Beta", schemes: ["opencode"] },`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `        protocols: { name: "OpenCode", schemes: ["opencode"] },`,
-    replace: `        protocols: { name: "WideOpenCode", schemes: ["opencode"] },`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `packageName: "opencode-dev",`,
-    replace: `packageName: "wideopencode-dev",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `packageName: "opencode-beta",`,
-    replace: `packageName: "wideopencode-beta",`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `packageName: "opencode",`,
-    replace: `packageName: "wideopencode",`,
+    file: "packages/desktop/features/updater/src/host.rs",
+    find: `pub fn start_decision() -> Decision {
+    static DECISION: OnceLock<Decision> = OnceLock::new();`,
+    replace: `pub fn start_decision() -> Decision {
+    static DECISION: OnceLock<Decision> = OnceLock::new();
+    // WideOpenCode: no self-update. See script/wide/apply.ts.
+    const WIDE_SELF_UPDATE: bool = false;
+    if !WIDE_SELF_UPDATE {
+        return Decision::Headless;
+    }`,
   },
 
-  // ----- Desktop: auto-update feed -> this fork's GitHub releases -----
-  // Every channel's publish config comes from updateFeed(). electron-updater's GitHub provider
-  // always requests one byte range at a time, so upstream's useMultipleRangeRequest
-  // workaround for its own update service is not needed here.
+  // ----- Desktop (Rune): a profile folder of its own -----
+  // The app's settings, tabs and installed plugins live in a folder named after this id. Left as upstream's,
+  // WideOpenCode and an official OpenCode install on the same machine would share one profile and its lock.
   {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `function updateFeed(feed: "dev" | "beta" | "latest") {
-  return {
-    provider: "generic",
-    url: \`https://opencode.ai/update/api/\${feed}/desktop/opencode/\`,
-    channel: "latest",
-    useMultipleRangeRequest: false,
-  }
-}`,
-    replace: `function updateFeed(feed: "dev" | "beta" | "latest") {
-  return {
-    provider: "github",
-    owner: "${OWNER}",
-    repo: "${REPO}",
-  }
-}`,
+    file: "packages/desktop/apps/desktop/src/workspace/system/dirs.rs",
+    find: `const APP_ID: &str = "rune-opencode";
+const DEBUG_APP_ID: &str = "rune-opencode.debug";`,
+    replace: `const APP_ID: &str = "rune-wideopencode";
+const DEBUG_APP_ID: &str = "rune-wideopencode.debug";`,
   },
 
-  // ----- Desktop: runtime app identity -----
+  // ----- Desktop (Rune): the logo reads "wideopencode" -----
+  // Upstream draws "opencode" from blocks on a 234 x 42 unit grid, and a hidden game lives in those letters. Its
+  // geometry is left exactly as it is. "wide" is drawn in the same blocks to the left of upstream's origin (x from
+  // -108 to -6), and the box that holds "opencode" is scaled and shifted so the whole 342-unit word sits where
+  // upstream's 234-unit one did. The same three numbers appear in each place: 108 (the width of "wide" and its
+  // gap), 234 (upstream's width) and 342 (their sum).
+  //
+  // New-session page, features/egg/src/view.rs: leave room for "wide" on the left so the row centres the whole word.
   {
-    file: "packages/desktop/src/main/identity.ts",
-    find: `const appNames: Record<Channel, string> = {
-  local: "OpenCode Dev",
-  dev: "OpenCode Dev",
-  beta: "OpenCode Beta",
-  prod: "OpenCode",
-}`,
-    replace: `const appNames: Record<Channel, string> = {
-  local: "WideOpenCode Dev",
-  dev: "WideOpenCode Dev",
-  beta: "WideOpenCode Beta",
-  prod: "WideOpenCode",
-}`,
+    file: "packages/desktop/features/egg/src/view.rs",
+    find: `    let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).instant_changes();`,
+    replace: `    // WideOpenCode: room on the left for "wide", so the row centres all of "wideopencode". See script/wide/apply.ts.
+    let mut boxed = el().key("wordmark-box").w(bw as f32).h(bh as f32).ml((bw * 108.0 / 234.0) as f32).instant_changes();`,
+  },
+  // The letters themselves: w, i, d, e as blocks, with the same lower-half counters upstream's letters have.
+  {
+    file: "packages/desktop/features/egg/src/view.rs",
+    find: `    let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);`,
+    replace: `    let still = logo_at(k, stem, weak).key("wordmark").absolute(at[0], at[1]);
+    // WideOpenCode: "wide", in upstream's blocks and units, to the left of its "opencode". See script/wide/apply.ts.
+    boxed = boxed.child({
+        // x, y, w, h in the logo's units from the left of the "w"; \`true\` for a counter's lower half.
+        const WIDE: [(f32, f32, f32, f32, bool); 19] = [
+            (0., 6., 6., 24., false), (12., 12., 6., 18., false), (24., 6., 6., 24., false), (0., 30., 30., 6., false), (6., 18., 6., 12., true), (18., 18., 6., 12., true),
+            (36., 0., 6., 6., false), (36., 12., 6., 24., false),
+            (48., 6., 18., 6., false), (66., 0., 6., 36., false), (48., 12., 6., 24., false), (54., 30., 12., 6., false), (54., 18., 12., 12., true),
+            (78., 6., 24., 6., false), (78., 12., 6., 24., false), (96., 12., 6., 12., false), (84., 18., 12., 6., false), (84., 30., 18., 6., false), (84., 24., 18., 6., true),
+        ];
+        let mut wide = el().key("wordmark-wide").absolute(at[0] - 108.0 * k, at[1]).size(102.0 * k, 42.0 * k).dir(rune::Direction::Ltr).a11y_hidden();
+        for (x, y, w, h, counter) in WIDE {
+            wide = wide.child(el().absolute(x * k, y * k).size(w * k, h * k).fill(if counter { weak } else { stem }));
+        }
+        wide
+    });`,
+  },
+  // The arithmetic the game starts from before it has read a layout: the same scale and shift as the row above.
+  {
+    file: "packages/desktop/features/egg/src/view.rs",
+    find: `    let x = 24.0 + (width - 48.0 - content) / 2.0 + (content - span) / 2.0;
+    let y = f64::from(top.unwrap_or(0.0));`,
+    replace: `    let x = 24.0 + (width - 48.0 - content) / 2.0 + (content - span) / 2.0;
+    // WideOpenCode: \`span\` is all of "wideopencode"; upstream's "opencode" is its last 234 of 342 units.
+    let (x, span) = (x + span * 108.0 / 342.0, span * 234.0 / 342.0);
+    let y = f64::from(top.unwrap_or(0.0));`,
+  },
+  // First-launch splash, apps/desktop/src/shell/view/splash.rs: it outlines the logo exactly over the page's, so it
+  // takes the same scale and shift, and the same four letters as outlines.
+  {
+    file: "packages/desktop/apps/desktop/src/shell/view/splash.rs",
+    find: `    let bw = 0.8 * (pw - 48.0).min(720.0);`,
+    replace: `    // WideOpenCode: \`full\` is all of "wideopencode"; upstream's "opencode" (\`bw\`) is its last 234 of 342 units.
+    let full = 0.8 * (pw - 48.0).min(720.0);
+    let bw = full * 234.0 / 342.0;`,
   },
   {
-    file: "packages/desktop/src/main/identity.ts",
-    find: `const appIDs: Record<Channel, string> = {
-  local: "ai.opencode.desktop.dev",
-  dev: "ai.opencode.desktop.dev",
-  beta: "ai.opencode.desktop.beta",
-  prod: "ai.opencode.desktop",
-}`,
-    replace: `const appIDs: Record<Channel, string> = {
-  local: "ai.wideopencode.desktop.dev",
-  dev: "ai.wideopencode.desktop.dev",
-  beta: "ai.wideopencode.desktop.beta",
-  prod: "ai.wideopencode.desktop",
-}`,
+    file: "packages/desktop/apps/desktop/src/shell/view/splash.rs",
+    find: `    let bx = 24.0 + (pw - 48.0 - content) / 2.0 + (content - bw) / 2.0;`,
+    replace: `    let bx = 24.0 + (pw - 48.0 - content) / 2.0 + (content - full) / 2.0 + full * 108.0 / 342.0;`,
   },
   {
-    file: "packages/desktop/src/main/identity.ts",
-    find: `const LOCAL_APP_USER_MODEL_ID = "ai.opencode.desktop.local"`,
-    replace: `const LOCAL_APP_USER_MODEL_ID = "ai.wideopencode.desktop.local"`,
+    file: "packages/desktop/apps/desktop/src/shell/view/splash.rs",
+    find: `const WORDMARK_PATHS: [&str; 8] = [`,
+    replace: `const WORDMARK_PATHS: [&str; 12] = [
+    // WideOpenCode: w, i, d, e, to the left of upstream's origin. See script/wide/apply.ts.
+    "M-108 6H-102V30H-96V12H-90V30H-84V6H-78V36H-108Z",
+    "M-72 0H-66V6H-72ZM-72 12H-66V36H-72Z",
+    "M-42 12H-54V30H-42V12ZM-36 36H-60V6H-42V0H-36V36Z",
+    "M-6 24H-24V30H-6V36H-30V6H-6V24ZM-24 18H-12V12H-24V18Z",`,
   },
   {
-    file: "packages/desktop/src/main/identity.ts",
-    find: `    appName: packaged ? appNames[channel] : "OpenCode Dev",
-    appID: packaged ? appIDs[channel] : "ai.opencode.desktop.dev",`,
-    replace: `    appName: packaged ? appNames[channel] : "WideOpenCode Dev",
-    appID: packaged ? appIDs[channel] : "ai.wideopencode.desktop.dev",`,
-  },
-  {
-    file: "packages/desktop/src/main/identity.test.ts",
-    find: identityCases("OpenCode", "opencode"),
-    replace: identityCases("WideOpenCode", "wideopencode"),
-  },
-
-  // ----- Desktop: window titles -----
-  {
-    file: "packages/desktop/src/main/windows/appearance.ts",
-    find: `    title: "OpenCode",`,
-    replace: `    title: "WideOpenCode",`,
-  },
-  {
-    file: "packages/desktop/src/main/windows/early.ts",
-    find: `    title: "OpenCode",`,
-    replace: `    title: "WideOpenCode",`,
-  },
-  {
-    file: "packages/desktop/src/renderer/index.html",
-    find: `>OpenCode</title>`,
-    replace: `>WideOpenCode</title>`,
-  },
-
-  // ----- Desktop: native menu / dialog copy -----
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.menu.app": "OpenCode",`,
-    replace: `  "desktop.menu.app": "WideOpenCode",`,
-  },
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.menu.documentation": "OpenCode Documentation",`,
-    replace: `  "desktop.menu.documentation": "WideOpenCode Documentation",`,
-  },
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.menu.ariaLabel": "OpenCode menu",`,
-    replace: `  "desktop.menu.ariaLabel": "WideOpenCode menu",`,
-  },
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.cli.installed.message": "CLI installed to {{path}}\\n\\nRestart your terminal to use the 'opencode' command.",`,
-    replace: `  "desktop.cli.installed.message": "CLI installed to {{path}}\\n\\nRestart your terminal to use the 'wideopencode' command.",`,
-  },
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.recovery.loadFailed": "OpenCode failed to load",`,
-    replace: `  "desktop.recovery.loadFailed": "WideOpenCode failed to load",`,
-  },
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.recovery.terminated": "OpenCode window terminated unexpectedly",`,
-    replace: `  "desktop.recovery.terminated": "WideOpenCode window terminated unexpectedly",`,
-  },
-  {
-    file: "packages/app/src/runtime/i18n/desktop-native.ts",
-    find: `  "desktop.recovery.unresponsive": "OpenCode is not responding",`,
-    replace: `  "desktop.recovery.unresponsive": "WideOpenCode is not responding",`,
-  },
-
-  // ----- Desktop: help menu links point at this fork -----
-  {
-    file: "packages/app/src/shell/commands/desktop-menu.ts",
-    find: `href: "https://github.com/anomalyco/opencode/issues/new?template=feature_request.yml"`,
-    replace: `href: "https://github.com/${OWNER}/${REPO}/issues/new"`,
-  },
-  {
-    file: "packages/app/src/shell/commands/desktop-menu.ts",
-    find: `href: "https://github.com/anomalyco/opencode/issues/new?template=bug_report.yml"`,
-    replace: `href: "https://github.com/${OWNER}/${REPO}/issues/new"`,
-  },
-
-  // ----- Desktop: Linux launcher + AppStream metadata -----
-  {
-    file: "packages/desktop/resources/linux/opencode-desktop.desktop",
-    find: `Name=OpenCode`,
-    replace: `Name=WideOpenCode`,
-  },
-  {
-    file: "packages/desktop/script/copy-metainfo.ts",
-    find: `const appId = channel === "prod" ? "ai.opencode.desktop" : \`ai.opencode.desktop.\${channel}\``,
-    replace: `const appId = channel === "prod" ? "ai.wideopencode.desktop" : \`ai.wideopencode.desktop.\${channel}\``,
-  },
-  {
-    file: "packages/desktop/script/copy-metainfo.ts",
-    find: `const productName = channel === "prod" ? "OpenCode" : \`OpenCode \${channel.charAt(0).toUpperCase() + channel.slice(1)}\``,
-    replace: `const productName = channel === "prod" ? "WideOpenCode" : \`WideOpenCode \${channel.charAt(0).toUpperCase() + channel.slice(1)}\``,
-  },
-
-  // ----- Desktop: bundle the renamed CLI binary -----
-  {
-    file: "packages/desktop/script/utils.ts",
-    find: `  await copyFile(join(pkg, "bin", cli.os === "win32" ? "opencode.exe" : "opencode"), dest)`,
-    replace: `  await copyFile(join(pkg, "bin", cli.os === "win32" ? "wideopencode.exe" : "wideopencode"), dest)`,
-  },
-
-  // ----- Desktop: signing. Real signing/notarization when WIDE_SIGN_MAC is set
-  // (CI sets it when an Apple certificate secret exists); otherwise ad-hoc sign the
-  // finished app in afterPack. Signing mid-build produced an invalid signature
-  // ("code has no resources but signature indicates they must be present"), which
-  // macOS reports as a damaged app.
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `    mac: {
-      category: "public.app-category.developer-tools",`,
-    replace: `    mac: {
-      category: "public.app-category.developer-tools",
-      hardenedRuntime: true,
-      gatekeeperAssess: false,
-      entitlements: "../../.github/release/entitlements/desktop.plist",
-      entitlementsInherit: "../../.github/release/entitlements/desktop.plist",
-      sign: async (options) => {
-        if (!process.env.WIDE_SIGN_MAC) return
-        const { sign } = await import("app-builder-lib/out/codeSign/macCodeSign")
-        await sign({
-          ...options,
-          optionsForFile: (file) => {
-            const defaults = options.optionsForFile?.(file)
-            if (file !== path.join(options.app, "Contents/Resources/opencode-cli")) return defaults ?? {}
-            return { ...defaults, entitlements: path.join(packageDir, "../../.github/release/entitlements/desktop-cli.plist") }
-          },
-        })
-      },
-      notarize: Boolean(process.env.WIDE_SIGN_MAC),`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `      if (context.electronPlatformName !== "win32") return`,
-    replace: `      if (context.electronPlatformName === "darwin" && !process.env.WIDE_SIGN_MAC) {
-        // Without a certificate, sign after packing and before building the installers.
-        const { execFileSync } = await import("node:child_process")
-        const app = path.join(context.appOutDir, \`\${context.packager.appInfo.productFilename}.app\`)
-        execFileSync("codesign", ["--force", "--deep", "--sign", "-", app])
-      }
-
-      if (context.electronPlatformName !== "win32") return`,
-  },
-  {
-    file: "packages/desktop/electron-builder.config.ts",
-    find: `mac: { ...base.mac, icon: "resources/icons/icon.icon" },`,
-    replace: `mac: { ...base.mac, icon: "resources/icons/icon.icns" },`,
+    file: "packages/desktop/apps/desktop/src/shell/view/splash.rs",
+    find: `fn wordmark_paths() -> &'static [Path; 8] {
+    static PARSED: OnceLock<[Path; 8]> = OnceLock::new();`,
+    replace: `fn wordmark_paths() -> &'static [Path; 12] {
+    static PARSED: OnceLock<[Path; 12]> = OnceLock::new();`,
   },
 ]
-
-// The resolveIdentity cases in identity.test.ts, rendered for a given brand.
-function identityCases(name: string, id: string) {
-  const row = (channel: string, packaged: boolean, appName: string, suffix: string, aumid: string) =>
-    `  {
-    channel: "${channel}",
-    packaged: ${packaged},
-    appName: "${appName}",
-    appID: "ai.${id}.desktop${suffix}",
-    appUserModelID: "ai.${id}.desktop${aumid}",
-  },`
-  return [
-    row("dev", true, `${name} Dev`, ".dev", ".dev"),
-    row("beta", true, `${name} Beta`, ".beta", ".beta"),
-    row("prod", true, name, "", ""),
-    row("local", false, `${name} Dev`, ".dev", ".local"),
-    row("dev", false, `${name} Dev`, ".dev", ".local"),
-  ].join("\n")
-}
 
 async function patchPrompt(rel: string): Promise<boolean> {
   const file = path.join(root, rel)

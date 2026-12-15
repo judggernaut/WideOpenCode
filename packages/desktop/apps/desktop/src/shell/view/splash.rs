@@ -42,7 +42,12 @@ const WORDMARK_VIEW_H: f32 = 42.0;
 /// Exact 8-path `234×42` OpenCode wordmark outline (`packages/app/src/new-session/wordmark.tsx:16-67`),
 /// matching `features/egg/src/view.rs::logo_at`'s integer `78×14` pitch grid vertex-for-vertex so the
 /// splash outline and New Session wordmark overlap with zero sub-pixel shift.
-const WORDMARK_PATHS: [&str; 8] = [
+const WORDMARK_PATHS: [&str; 12] = [
+    // WideOpenCode: w, i, d, e, to the left of upstream's origin. See script/wide/apply.ts.
+    "M-108 6H-102V30H-96V12H-90V30H-84V6H-78V36H-108Z",
+    "M-72 0H-66V6H-72ZM-72 12H-66V36H-72Z",
+    "M-42 12H-54V30H-42V12ZM-36 36H-60V6H-42V0H-36V36Z",
+    "M-6 24H-24V30H-6V36H-30V6H-6V24ZM-24 18H-12V12H-24V18Z",
     "M18 12H6V30H18V12ZM24 36H0V6H24V36Z",
     "M36 30H48V12H36V30ZM54 36H36V42H30V6H54V36Z",
     "M84 24H66V30H84V36H60V6H84V24ZM66 18H78V12H66V18Z",
@@ -53,8 +58,8 @@ const WORDMARK_PATHS: [&str; 8] = [
     "M216 12V18H228V12H216ZM234 24H216V30H234V36H210V6H234V24Z",
 ];
 
-fn wordmark_paths() -> &'static [Path; 8] {
-    static PARSED: OnceLock<[Path; 8]> = OnceLock::new();
+fn wordmark_paths() -> &'static [Path; 12] {
+    static PARSED: OnceLock<[Path; 12]> = OnceLock::new();
     PARSED.get_or_init(|| std::array::from_fn(|i| Path::from_svg(WORDMARK_PATHS[i])))
 }
 
@@ -432,10 +437,12 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
         return (main, [0.0; 4]);
     }
     let pw = f64::from(panel_w);
-    let bw = 0.8 * (pw - 48.0).min(720.0);
+    // WideOpenCode: `full` is all of "wideopencode"; upstream's "opencode" (`bw`) is its last 234 of 342 units.
+    let full = 0.8 * (pw - 48.0).min(720.0);
+    let bw = full * 234.0 / 342.0;
     let bh = bw * (f64::from(WORDMARK_VIEW_H) / f64::from(WORDMARK_VIEW_W));
     let content = (pw - 48.0).min(880.0);
-    let bx = 24.0 + (pw - 48.0 - content) / 2.0 + (content - bw) / 2.0;
+    let bx = 24.0 + (pw - 48.0 - content) / 2.0 + (content - full) / 2.0 + full * 108.0 / 342.0;
     let by = f64::from(48.0 + (0.25375 * draft_h - 48.0).max(0.0));
     let pitch = (bw / 78.0).round().max(3.0);
     let stage_w = pitch * 78.0;

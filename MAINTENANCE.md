@@ -27,8 +27,8 @@ upstream/dev ──merge(-X theirs)──▶ main ──apply.ts──▶ WideOp
   separately is left alone because it is user/project data, not a harness constraint. The list of
   prompt files is discovered by glob, so a newly added upstream prompt is neutralized automatically.
 - **Overlay files** — whole-file replacements we own, e.g. `wide/README.md` → `README.md`.
-- **Anchored edits** — targeted `find`/`replace` pairs for upstream-owned files (CLI binary name,
-  desktop product name, window titles, update feed, etc.).
+- **Anchored edits** — targeted `find`/`replace` pairs for upstream-owned files (the CLI binary name,
+  the desktop's self-updater and its profile folder).
 
 If upstream refactors a file so an anchor disappears, `apply.ts` **throws** and the sync workflow
 fails. You then update the anchor. The build never silently ships upstream branding or guardrails.
@@ -106,76 +106,124 @@ git add -A && git commit -m "chore: sync upstream"
 Prefer anchors that are short, unique, and unlikely to change. For whole files you fully own, use the
 `OVERLAY` map instead of edits.
 
-RPM branding anchors match the package name, not the full `fpm` options list. This keeps upstream
-packaging fixes intact when that list changes or the RPM configuration spans multiple lines.
 An edit checks for its upstream anchor before checking whether the replacement already exists
-elsewhere in the file, so one branded channel cannot hide an unbranded update feed in another.
+elsewhere in the file.
 
-Sync runs `script/wide/apply.test.ts` against a temporary copy of the merged tree. This exercises
-the overlay and verification together, preserves packaging options and checks a second apply is
-idempotent. Missing anchors still stop the sync.
+Do not edit a file upstream has deleted. A merge keeps a file this fork changed even after upstream
+removes it, so the edit goes on "applying" to a file nothing builds and `verify.ts` passes against
+it. This is how 36 Electron-desktop edits outlived the Electron desktop. When upstream removes a
+file an edit targets, remove the edit and the file.
+
+Sync runs `script/wide/apply.test.ts` against a temporary copy of the merged tree. It undoes every
+anchored edit and deletes an owned file, runs the overlay and the verification, and checks that
+everything is back, that a second apply changes nothing, and that a missing anchor stops the sync.
 
 ## Releases
 
 [`.github/workflows/wide-release.yml`](./.github/workflows/wide-release.yml) builds all CLI targets
-and the desktop installers when `main` contains an unpublished stable 2.x version in the root
+and the desktop app when `main` contains an unpublished stable 2.x version in the root
 `package.json`. It checks after pushes to `main` and successful `wide-sync` runs, including syncs
 that have no new commits. A successful sync therefore retries a version whose earlier build failed.
 
-The release tag is `v<version>-wide`. Existing releases are skipped, not deleted or replaced.
-Release runs are serialized, and every build job and the release tag use the same captured commit.
-Publication waits for the CLI build and all desktop builds to succeed.
+The release tag is `v<version>-wide`. Release runs are serialized, and every build job and the
+release tag use the same captured commit.
+
+**The CLI is the release.** It is published as soon as the CLI build succeeds. Desktop builds are
+attached when they succeed, and a failed desktop build does not block publication; the run then
+carries a warning. To add the missing desktop assets afterwards, run the workflow with `rebuild`:
+it builds again and adds or replaces the assets of the existing release.
 
 This follows the version on our synced development branch, not upstream's GitHub Releases listing
 or its separate 1.x stream. It does not promise that the captured commit is the upstream release tag.
 The Bun version comes from the captured commit's `packageManager` field.
-Desktop `bun run build` prepares resources and bundles the downloaded CLI from
-`packages/cli/dist`; `OPENCODE_TARGET` uses names such as `darwin-arm64` and `windows-x64`.
-
-To check and build the current version manually:
 
 ```sh
-gh workflow run wide-release.yml --ref main
+gh workflow run wide-release.yml --ref main                      # build the current version if unpublished
+gh workflow run wide-release.yml --ref main -f rebuild=true      # rebuild and replace an existing release's assets
+gh workflow run wide-release.yml --ref my-branch -f dry_run=true # build that branch, publish nothing
 ```
 
-The optional `version`, `tag` and `prerelease` inputs remain available for manual releases.
+A dry run is how a change to this pipeline is rehearsed before it merges: it checks out the branch it
+was started on instead of `main`, runs every build, and skips the release job. The optional
+`version`, `tag` and `prerelease` inputs remain available for manual releases.
 
 Publishing uses `WIDE_SYNC_TOKEN`, the same credential as upstream sync, with Contents and
 Workflows write access. GitHub's built-in `GITHUB_TOKEN` cannot create a release targeting a commit
 whose workflow files differ from the current default branch.
 
-The desktop auto-updater is configured to read this repo's GitHub releases.
+### The desktop app
 
-### Optional: signed and notarized macOS builds
+Upstream replaced its Electron desktop with a Rust app built on Rune (`packages/desktop`) on
+2026-12-13. `v2.5.1-wide` is the last Electron build of this fork. From the next version on, the
+desktop job builds the Rune app with upstream's own script,
+`packages/desktop/apps/desktop/scripts/build-app.sh`, which takes the identity from the environment.
+The job sets:
 
-By default macOS builds are ad-hoc signed, so users must run `xattr -cr` once. If you have an Apple
-Developer account, add these repository secrets and the release workflow will sign with your
-Developer ID and notarize automatically (no `xattr` needed):
+| Variable | Value | Effect |
+| --- | --- | --- |
+| `OPENCODE_RUNE_APP_NAME`, `OPENCODE_RUNE_EXECUTABLE` | `WideOpenCode` | The bundle is `WideOpenCode.app`. |
+| `OPENCODE_RUNE_BUNDLE_ID` | `ai.wideopencode.desktop` | A product identity distinct from OpenCode's. |
+| `OPENCODE_RUNE_ICON` | `wide/icons/prod/icon.icns` | This fork's icon, and none of upstream's. |
+| `OPENCODE_RUNE_CLI_BIN` | the CLI this run built | The app's bundled server is this fork's CLI. Without it the script downloads upstream's from npm. |
+| `OPENCODE_RUNE_SQUIRREL_BRIDGE` | `0` | No Electron-to-Rune self-update shim. |
+| `OPENCODE_RUNE_BUILD_CHANNEL` | `stable` | Upstream's production configuration. |
+| `OPENCODE_RUNE_PROFILE` | `release-thin` | Upstream's faster release profile, which fits a hosted runner. |
 
-| Secret | What it is |
-| --- | --- |
-| `APPLE_CERTIFICATE` | base64 of your Developer ID Application `.p12` (`base64 -i cert.p12 \| pbcopy`) |
-| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
-| `APPLE_API_KEY_P8` | contents of your App Store Connect API key (`.p8`) |
-| `APPLE_API_KEY_ID` | the API key ID |
-| `APPLE_API_ISSUER` | the API issuer ID |
+Because the identity comes from the environment, `apply.ts` makes only three changes to the app:
 
-When `APPLE_CERTIFICATE` is present, the workflow sets `WIDE_SIGN_MAC=1`, imports the certificate,
-and passes the notarization key to electron-builder. The config in `electron-builder.config.ts`
-reads `WIDE_SIGN_MAC` to decide between real signing (and `notarize: true`) and the ad-hoc fallback.
-Without the secret, nothing changes and the ad-hoc build is produced.
+- **The self-updater never starts** (`features/updater/src/host.rs`). A release build reads OpenCode's
+  update service and trusts only OpenCode's signing identity, so a WideOpenCode build left alone
+  would be offered, and could install, the official OpenCode app over itself. This fork has no update
+  service that speaks that protocol, so there is no in-app update: users download new builds from the
+  releases page.
+- **Its own profile folder** (`apps/desktop/src/workspace/system/dirs.rs`): `rune-wideopencode`
+  instead of `rune-opencode`, so it does not share settings, tabs, installed plugins or the profile
+  lock with an official OpenCode install on the same machine.
+- **The logo reads "wideopencode"** (`features/egg/src/view.rs`, `apps/desktop/src/shell/view/splash.rs`).
+  Upstream draws "opencode" from blocks on a 234 x 42 unit grid, and a hidden game lives in those
+  letters, so its geometry is left alone. "wide" is drawn in the same blocks to the left of upstream's
+  origin, and the box holding "opencode" is scaled and shifted so the whole 342-unit word sits where
+  upstream's sat. Three numbers carry it: 108 (the width of "wide" and its gap), 234 and 342. The
+  new-session page draws filled blocks; the first-launch splash traces the same letters as outlines.
+  While the hidden game is being played, only upstream's eight letters take part.
 
-Windows installers are unsigned. This fork does not use upstream's new post-packaging Windows
-signing pipeline.
+These are seven anchors in two files upstream changes often. When one of them stops matching, the
+sync stops until the anchor in `apply.ts` is brought up to date; look at what upstream did to the
+file and carry the same three numbers across.
+
+The job then checks the bundle's name, id and version, that there is no Squirrel shim, that the
+signature verifies, that the bundled CLI is this fork's, and runs upstream's headless smoke test.
+
+What this does not do yet:
+
+- **Windows and Linux desktop builds.** Upstream's packaging for them hard-codes OpenCode's package
+  names and installer ids (`package-linux.sh`, `apps/installer/scripts/package.ps1`), so a build made
+  as-is would install as, and replace, the official app. They need their own rebrand before they can
+  ship. The CLI is still released for all six targets.
+- **Text inside the app.** Menus and dialogs that say "OpenCode" still do, and so does the 160 pt
+  wordmark on the screen for connecting to a server. The bundle name, the Dock, the menu bar's app
+  menu title, the icon, and the logo on the new-session page and splash are WideOpenCode.
+- **Signing.** Builds are ad-hoc signed, so users run `xattr -cr /Applications/WideOpenCode.app`
+  once. The Developer ID signing this fork had wired into electron-builder went with Electron;
+  upstream signs the Rune app in a separate job with its own cloud credentials, which a fork cannot
+  reuse.
+- **Moving Electron installs over.** `v2.5.1-wide` reads `latest-mac.yml` from the latest release to
+  update itself. Rune releases do not publish one, so an Electron install stops finding updates and
+  stays on 2.5.1 until the Rune build is installed by hand. Its settings are not migrated.
+- **Sidecar engines.** The in-app browser and the Office preview download their engines on first use
+  from upstream's update service, verified against upstream's signature. That works unchanged in a
+  WideOpenCode build and is not rehosted here.
 
 ## Known differences from upstream (and why)
 
 | Area | Choice | Reason |
 | --- | --- | --- |
 | CLI command | `wideopencode` (compiled binary + help text) | Requested; users see a distinct command. |
-| Desktop product name | `WideOpenCode` | Requested; visible in title bar, menus, installers. |
-| Desktop app id | `ai.wideopencode.desktop` | Distinct product identity. Moves the userData profile, so existing upstream settings are not reused. |
-| Desktop code signing | Unsigned (macOS ad-hoc, Windows unsigned) | A fork has no Apple/Windows signing credentials. Users must clear quarantine on macOS. |
-| Update feed | This repo's GitHub releases | The upstream feed would update users back to stock opencode. |
+| Desktop product name | `WideOpenCode` | Requested; the bundle, Dock, app menu and the in-app logo. Other text inside the app still says OpenCode. |
+| Desktop app id | `ai.wideopencode.desktop` | Distinct product identity. |
+| Desktop profile folder | `rune-wideopencode` | Not shared with an official OpenCode install, so existing upstream settings are not reused. |
+| Desktop platforms | macOS only | Windows and Linux packaging hard-codes OpenCode's package identity. See "The desktop app". |
+| Desktop code signing | Ad-hoc | A fork has no Apple signing credentials. Users must clear quarantine on macOS. |
+| Desktop updates | None in the app; download from this repo's releases | The app's updater only speaks to OpenCode's update service, which would update users back to stock OpenCode. |
 | Internal names kept as `opencode` | e.g. protocol scheme `opencode://`, `~/.opencode` CLI dir, bundled `opencode-cli` resource, storage keys | Changing these risks breaking auth, updates, and migrations for no user-visible benefit. Revisit deliberately if you want a fully independent identity. |
-| npm/Homebrew/AUR/WinGet/Nix publishing | Not used | We distribute standalone binaries and desktop installers via GitHub releases only. |
+| npm/Homebrew/AUR/WinGet/Nix publishing | Not used | We distribute standalone binaries and the desktop app via GitHub releases only. |
