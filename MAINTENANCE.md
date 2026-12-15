@@ -27,6 +27,9 @@ upstream/dev ──merge(-X theirs)──▶ main ──apply.ts──▶ WideOp
   separately is left alone because it is user/project data, not a harness constraint. The list of
   prompt files is discovered by glob, so a newly added upstream prompt is neutralized automatically.
 - **Overlay files** — whole-file replacements we own, e.g. `wide/README.md` → `README.md`.
+  The subagent graph lives in `wide/overlay/desktop/plugins/subagents/` and is copied to
+  `packages/desktop/plugins/subagents/`. Rune discovers its `plugin.toml` automatically; it
+  does not depend on the removed SolidJS `packages/gui-plugins` registrations.
 - **Anchored edits** — targeted `find`/`replace` pairs for upstream-owned files (CLI binary name,
   desktop product name, window titles, update feed, etc.).
 

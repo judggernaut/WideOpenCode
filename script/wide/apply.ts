@@ -78,6 +78,11 @@ for (const channel of ["dev", "beta", "prod"]) {
   }
 }
 
+// Rune discovers built-in plugins from plugin.toml; no host registration edits are needed.
+for (const file of ["plugin.toml", "init.js", "panel.js", "locales/en.json"]) {
+  OVERLAY[`wide/overlay/desktop/plugins/subagents/${file}`] = `packages/desktop/plugins/subagents/${file}`
+}
+
 // Targeted, line-level edits to upstream-owned files. Keep each `find` string
 // long enough to be unique within its file.
 const EDITS: Edit[] = [

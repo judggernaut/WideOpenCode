@@ -1,0 +1,6 @@
+#:schema ../plugin.schema.json
+id = "subagents"
+name = "Subagents"
+version = "0.1.0"
+contract = "1.15"
+description = "Live graph of a session and its subagents"

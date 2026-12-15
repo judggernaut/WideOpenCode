@@ -71,6 +71,13 @@ test("overlay preserves packaging options, updates each feed and is idempotent",
     const after = await Promise.all([...files].map((file) => Bun.file(path.join(dir, file)).arrayBuffer()))
     expect(after).toEqual(snapshot)
 
+    const manifest = "wide/overlay/desktop/plugins/subagents/plugin.toml"
+    await rm(path.join(dir, manifest))
+    const missingOverlay = Bun.spawnSync([process.execPath, "script/wide/apply.ts"], { cwd: dir })
+    expect(missingOverlay.exitCode).not.toBe(0)
+    expect(missingOverlay.stderr.toString()).toContain(manifest)
+    await cp(path.join(root, manifest), path.join(dir, manifest))
+
     await Bun.write(path.join(dir, titleFile), title.replace(">OpenCode</title>", ">Changed upstream title</title>"))
     const missing = Bun.spawnSync([process.execPath, "script/wide/apply.ts"], { cwd: dir })
     expect(missing.exitCode).not.toBe(0)
