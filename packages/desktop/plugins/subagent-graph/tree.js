@@ -180,7 +180,9 @@ function build(ids, routed, read, record) {
         // The run the card times: the server's start of the latest execution when it says, so a
         // session opened days ago reads this run's time rather than its age.
         const time = info && typeof info === "object" && info.time && typeof info.time === "object" ? info.time : {};
-        const started = typeof time.busy === "number" ? time.busy : session.created;
+        // A subagent runs once, so its age is its run. A top session without that start has only its
+        // age to offer, which is days for one the user keeps coming back to: it shows no time.
+        const started = typeof time.busy === "number" ? time.busy : session.parentId ? session.created : undefined;
         const rested = typeof time.idle === "number" && started != null && time.idle >= started ? time.idle : session.updated;
         /** @type {GraphNode} */
         const node = {
@@ -282,4 +284,77 @@ function elapsedSeconds(node, now) {
     return Math.max(0, Math.round(((node.ended != null ? node.ended : now) - node.started) / 1000));
 }
 
-module.exports = { familyIds, rootOf, statusOf, tokensOf, tokenTotal, build, flatten, totals, elapsedSeconds, MAX_DEPTH };
+/**
+ * @typedef {"all" | NodeStatus} ListFilter
+ * @typedef {"tree" | "time" | "tokens" | "cost"} ListOrder
+ * @typedef {{ node: GraphNode, depth: number }} ListRow
+ */
+
+/** The statuses in the order the list's filters show them: what needs a look first. @type {NodeStatus[]} */
+const STATUSES = ["running", "waiting", "failed", "stopped", "done", "idle"];
+
+/**
+ * How many nodes of the tree are in each status.
+ * @param {GraphNode | undefined} root
+ * @returns {Record<NodeStatus, number>}
+ */
+function statusCounts(root) {
+    /** @type {Record<NodeStatus, number>} */
+    const counts = { running: 0, waiting: 0, failed: 0, stopped: 0, done: 0, idle: 0 };
+    for (const node of flatten(root)) {
+        counts[node.status] += 1;
+    }
+    return counts;
+}
+
+/**
+ * The tree as the rows of a list. In tree order with no filter each row keeps its depth, so the list
+ * reads as an outline; filtered or ordered by a figure it is flat, largest figure first.
+ * @param {GraphNode | undefined} root
+ * @param {ListFilter} filter
+ * @param {ListOrder} order
+ * @param {number} now Milliseconds since the Unix epoch, for the time of a node still running.
+ * @returns {ListRow[]}
+ */
+function listed(root, filter, order, now) {
+    /** @type {ListRow[]} */
+    const rows = [];
+    /** @param {GraphNode} node @param {number} depth */
+    const visit = (node, depth) => {
+        rows.push({ node, depth });
+        for (const child of node.children) {
+            visit(child, depth + 1);
+        }
+    };
+    if (root) {
+        visit(root, 0);
+    }
+    if (filter === "all" && order === "tree") {
+        return rows;
+    }
+    const kept = rows.filter((row) => filter === "all" || row.node.status === filter);
+    /** @param {GraphNode} node */
+    const figure = (node) =>
+        order === "cost" ? node.cost : order === "tokens" ? tokenTotal(node.tokens) : order === "time" ? elapsedSeconds(node, now) || 0 : 0;
+    // Tree order breaks a tie, and is the whole order when none was picked.
+    return kept
+        .map((row, index) => ({ node: row.node, depth: 0, index }))
+        .sort((a, b) => figure(b.node) - figure(a.node) || a.index - b.index)
+        .map((row) => ({ node: row.node, depth: row.depth }));
+}
+
+module.exports = {
+    familyIds,
+    rootOf,
+    statusOf,
+    tokensOf,
+    tokenTotal,
+    build,
+    flatten,
+    totals,
+    elapsedSeconds,
+    statusCounts,
+    listed,
+    STATUSES,
+    MAX_DEPTH,
+};

@@ -1,8 +1,12 @@
-// The graph itself: a card per session of the family and hairlines between a parent and its
-// subagents. It is drawn across (the parent above a row of its subagents) while that fits the pane,
-// and down (an outline, each subagent indented under its parent) when it does not, so a wide
-// fan-out is never cut off. Across, every column has an explicit width (a card slot, or the sum of
-// its children's columns), so the lines land on whole points without measuring anything.
+// The graph itself, in the one of three layouts that shows the whole family without scrolling
+// sideways:
+//   across   a card per session, the parent above a row of its subagents, hairlines between them:
+//            while that fits the pane. Every column has an explicit width (a card slot, or the sum
+//            of its children's columns), so the lines land on whole points without measuring.
+//   outline  the same cards, each subagent indented under its parent: a fan-out too wide to draw
+//            across, of few enough sessions that cards still fit a screen or two.
+//   list     one line per session with its figures in columns, the statuses as filters above it
+//            and the columns as sort orders: a large family, where cards would scroll for pages.
 
 const ui = require("@opencode/ui");
 const tree = require("./tree");
@@ -21,6 +25,16 @@ const GUTTER_LINE = 9;
 const DOWN_GAP = 8;
 const ELBOW_Y = DOWN_GAP + 17;
 const DOWN_CARD_MAX_W = 440;
+// A family of more sessions than this, too wide to draw across, is shown as the list.
+const OUTLINE_MAX = 12;
+// The list: a row's height, the indent per level of the outline, and its figure columns. The time
+// column goes first when the pane is too narrow for all three.
+const ROW_H = 28;
+const ROW_INDENT = 14;
+const COL_TIME_W = 58;
+const COL_TOKENS_W = 52;
+const COL_COST_W = 62;
+const LIST_NARROW = 400;
 
 const PANEL = Object.freeze({ key: "subagent-graph-panel", w: "full", h: "full", fill: "bg-base" });
 const HEADER = Object.freeze({ key: "subagent-graph-header", w: "full", px: 16, pt: 14, pb: 10, gap: 12, align: "center" });
@@ -39,6 +53,18 @@ const FIGURES = Object.freeze({ gap: 5, align: "center" });
 const TOKENS = Object.freeze({ size: 11, color: "text-weak", tabular: true, noWrap: true });
 const COST = Object.freeze({ size: 11, color: "text-interactive", tabular: true, noWrap: true });
 const SEPARATOR = Object.freeze({ size: 11, color: "text-weaker" });
+
+const FILTERS = Object.freeze({ key: "subagent-graph-filters", w: "full", px: 16, pb: 8, gap: 6, wrap: true });
+const CHIP = Object.freeze({ h: 22, px: 8, gap: 5, align: "center", radius: 11, borderWidth: 1 });
+const CHIP_LABEL = Object.freeze({ size: 11, noWrap: true });
+const CHIP_COUNT = Object.freeze({ size: 11, color: "text-weaker", tabular: true, noWrap: true });
+const COLUMNS = Object.freeze({ key: "subagent-graph-columns", w: "full", h: 24, px: 24, gap: 8, align: "center" });
+const COLUMN = Object.freeze({ size: 11, noWrap: true });
+const ROW = Object.freeze({ w: "full", h: ROW_H, px: 8, gap: 8, align: "center", radius: 6 });
+const ROW_AGENT = Object.freeze({ size: 12, weight: "semibold", color: "text-strong", noWrap: true });
+const ROW_TITLE = Object.freeze({ size: 12, color: "text-weak", truncate: true, grow: 1, shrink: true, minW: 0 });
+const ROW_STATUS = Object.freeze({ size: 11, noWrap: true });
+const ROW_FIGURE = Object.freeze({ size: 11, color: "text-weak", tabular: true, noWrap: true, textAlign: "end" });
 
 /** @type {Record<tree.NodeStatus, Color>} */
 const DOT = {
@@ -78,6 +104,9 @@ const STATUS_KEY = {
  *   I18n: I18nService, Models: ModelsService,
  *   now: () => number,
  *   open: (sessionId: string) => void,
+ *   list: () => { filter: tree.ListFilter, order: tree.ListOrder },
+ *   filter: (filter: tree.ListFilter) => void,
+ *   order: (order: tree.ListOrder) => void,
  * }} Env
  */
 
@@ -101,14 +130,20 @@ function elapsed(env, seconds) {
     return env.I18n.T("elapsed.hours", { hours: Math.floor(seconds / 3600), minutes: String(Math.floor((seconds % 3600) / 60)).padStart(2, "0") });
 }
 
+// A count in three figures at most: 950, 9.5k, 695k, 2.1M, 105M, 2.4B.
 /** @param {Env} env @param {number} value */
 function count(env, value) {
-    return env.I18n.Number(value, { notation: "compact", maxFraction: 1 });
+    if (value < 1000) {
+        return env.I18n.Number(value, { maxFraction: 0 });
+    }
+    const unit = value < 999500 ? "thousand" : value < 999500000 ? "million" : "billion";
+    const scaled = value / (unit === "thousand" ? 1e3 : unit === "million" ? 1e6 : 1e9);
+    return env.I18n.T(`count.${unit}`, { value: env.I18n.Number(scaled, { maxFraction: scaled < 9.95 ? 1 : 0 }) });
 }
 
-/** @param {Env} env @param {number} value */
-function money(env, value) {
-    return env.I18n.Number(value, { style: "currency", maxFraction: value > 0 && value < 1 ? 4 : 2 });
+/** @param {Env} env @param {number} value @param {number} [fraction] Decimal places, where the default (four under a unit, else two) is too wide. */
+function money(env, value, fraction) {
+    return env.I18n.Number(value, { style: "currency", maxFraction: fraction != null ? fraction : value > 0 && value < 1 ? 4 : 2 });
 }
 
 /** @param {Env} env @param {tree.NodeTokens} tokens */
@@ -273,6 +308,179 @@ function fitsAcross(root, paneWidth) {
     return width(root) <= paneWidth - 32;
 }
 
+/**
+ * The layout a family is drawn in, and whether the list drops its time column, as one word: what a
+ * render's memo has to know about the pane's width.
+ * @param {tree.GraphNode | undefined} root
+ * @param {number} paneWidth
+ * @returns {"across" | "outline" | "list" | "list-narrow"}
+ */
+function layout(root, paneWidth) {
+    if (!root || fitsAcross(root, paneWidth)) {
+        return "across";
+    }
+    if (tree.flatten(root).length <= OUTLINE_MAX) {
+        return "outline";
+    }
+    return paneWidth < LIST_NARROW ? "list-narrow" : "list";
+}
+
+/**
+ * A filter of the list: a status and how many sessions are in it.
+ * @param {Env} env
+ * @param {View} view
+ * @param {tree.ListFilter} filter
+ * @param {number} total
+ * @param {boolean} active
+ */
+function chip(env, view, filter, total, active) {
+    const label = filter === "all" ? env.I18n.T("filter.all") : env.I18n.T(STATUS_KEY[filter]);
+    /** @type {UiNode[]} */
+    const parts = [];
+    if (filter !== "all") {
+        parts.push(ui.box({ w: 6, h: 6, radius: 3, fill: DOT[filter] }));
+    }
+    parts.push(ui.text(label, CHIP_LABEL, { color: active ? "text-strong" : "text-weak" }));
+    parts.push(ui.text(env.I18n.Number(total), CHIP_COUNT));
+    return ui.row(
+        CHIP,
+        {
+            key: `filter:${filter}`,
+            role: "button",
+            label: env.I18n.T("filter.label", { status: label, count: total }),
+            selected: active,
+            fill: active ? "surface-selected" : undefined,
+            hover: active ? "surface-selected" : "surface-hover",
+            border: active ? "border-strong" : "border-weak",
+            onPress: view.Handler(() => env.filter(filter)),
+        },
+        parts
+    );
+}
+
+/**
+ * A column's heading, which orders the list by that column on a press and back by a second one.
+ * @param {Env} env
+ * @param {View} view
+ * @param {tree.ListOrder} order The order this heading picks.
+ * @param {string} name
+ * @param {tree.ListOrder} current
+ * @param {UiBoxProps} place The heading's width or growth in its row.
+ */
+function heading(env, view, order, name, current, place) {
+    const active = order !== "tree" && order === current;
+    // The session column is the order they started in: it has no other order to go back from.
+    const next = order === "tree" || active ? "tree" : order;
+    const hint = next === "tree" ? env.I18n.T("column.unsort") : env.I18n.T("column.sort", { column: name });
+    return ui.row(
+        place,
+        {
+            key: `column:${order}`,
+            role: "button",
+            h: 24,
+            align: "center",
+            justify: order === "tree" ? "start" : "end",
+            label: hint,
+            help: hint,
+            onPress: view.Handler(() => env.order(next)),
+        },
+        [ui.text(active ? `${name} ↓` : name, COLUMN, { color: active ? "text-strong" : "text-weaker" })]
+    );
+}
+
+/**
+ * One session of the list.
+ * @param {Env} env
+ * @param {View} view
+ * @param {tree.ListRow} row
+ * @param {boolean} narrow
+ */
+function line(env, view, row, narrow) {
+    const node = row.node;
+    const agent = node.agent || env.I18n.T("agent.session");
+    const status = env.I18n.T(STATUS_KEY[node.status]);
+    const live = node.status === "running" || node.status === "waiting";
+    const seconds = tree.elapsedSeconds(node, env.now());
+    const total = tree.tokenTotal(node.tokens);
+    const model = node.modelId ? env.Models.Get(node.providerId || "", node.modelId).modelName || node.modelId : undefined;
+
+    /** @type {UiNode[]} */
+    const parts = [
+        ui.box({
+            w: 7,
+            h: 7,
+            radius: 4,
+            fill: DOT[node.status],
+            loop: node.status === "running" && !view.reducedMotion ? "blink:1.1:0.35" : undefined,
+        }),
+        ui.text(agent, ROW_AGENT),
+        ui.text(node.title || "", ROW_TITLE),
+    ];
+    // A finished subagent is the common case and its dot says so: only the other states get a word.
+    if (node.status !== "done") {
+        parts.push(ui.text(status, ROW_STATUS, { color: STATUS_INK[node.status] }));
+    }
+    if (!narrow) {
+        parts.push(ui.text(seconds != null && (live || seconds > 0) ? elapsed(env, seconds) : "", ROW_FIGURE, { w: COL_TIME_W }));
+    }
+    parts.push(ui.text(node.tokens && total > 0 ? count(env, total) : "", ROW_FIGURE, { w: COL_TOKENS_W }));
+    parts.push(ui.text(node.cost > 0 ? money(env, node.cost, 2) : "", ROW_FIGURE, { w: COL_COST_W, color: "text-interactive" }));
+
+    const help = [model, node.tokens && total > 0 ? breakdown(env, node.tokens) : undefined].filter((part) => part != null).join("\n");
+    /** @type {UiBoxProps} */
+    const own = node.current
+        ? { label: `${agent}, ${status}`, selected: true, fill: "surface-selected" }
+        : { role: "button", label: `${agent}, ${status}`, hover: "surface-hover", onPress: view.Handler(() => env.open(node.id)) };
+    own.key = `line:${node.id}`;
+    own.pl = 8 + row.depth * ROW_INDENT;
+    if (help !== "") {
+        own.help = help;
+    }
+    return ui.row(ROW, own, parts);
+}
+
+/**
+ * The list: the statuses as filters, the column headings, and a line per session.
+ * @param {Env} env
+ * @param {View} view
+ * @param {tree.GraphNode} root
+ * @param {boolean} narrow
+ * @returns {UiNode[]}
+ */
+function list(env, view, root, narrow) {
+    const picked = env.list();
+    const counts = tree.statusCounts(root);
+    const nodes = tree.flatten(root).length;
+    // A filter whose last session moved on shows everything again rather than an empty list.
+    const filter = picked.filter !== "all" && counts[picked.filter] === 0 ? "all" : picked.filter;
+    // The time column is not there to sort by in a narrow pane.
+    const order = narrow && picked.order === "time" ? "tree" : picked.order;
+
+    const chips = [chip(env, view, "all", nodes, filter === "all")];
+    for (const status of tree.STATUSES) {
+        if (counts[status] > 0) {
+            chips.push(chip(env, view, status, counts[status], filter === status));
+        }
+    }
+
+    const columns = [heading(env, view, "tree", env.I18n.T("column.session"), order, { grow: 1 })];
+    if (!narrow) {
+        columns.push(heading(env, view, "time", env.I18n.T("column.time"), order, { w: COL_TIME_W }));
+    }
+    columns.push(heading(env, view, "tokens", env.I18n.T("column.tokens"), order, { w: COL_TOKENS_W }));
+    columns.push(heading(env, view, "cost", env.I18n.T("column.cost"), order, { w: COL_COST_W }));
+
+    const rows = tree.listed(root, filter, order, env.now());
+    return [
+        ui.row(FILTERS, chips),
+        ui.row(COLUMNS, columns),
+        ui.col(
+            { key: "subagent-graph-scroll", w: "full", grow: 1, minH: 0, scrollY: true, px: 16, pb: 16 },
+            rows.map((row) => line(env, view, row, narrow))
+        ),
+    ];
+}
+
 /** @param {Env} env @param {ReturnType<typeof tree.totals>} totals */
 function summary(env, totals) {
     const parts = [env.I18n.T("summary.nodes", { count: totals.nodes })];
@@ -309,12 +517,13 @@ function render(env, view, props, root) {
         return ui.col(PANEL, [header, ui.col({ px: 16 }, [ui.text(env.I18n.T("empty"), EMPTY)])]);
     }
 
-    // A graph narrower than the pane sits in its middle; a wider one starts at the edge, where a
-    // centered one would put its first columns out of the scroller's reach.
-    const graph = fitsAcross(root, props.width)
-        ? ui.row({ key: "subagent-graph-across", justify: "center" }, [column(env, view, root, "root")])
-        : outline(env, view, root);
+    const shape = layout(root, props.width);
+    if (shape === "list" || shape === "list-narrow") {
+        return ui.col(PANEL, [header].concat(list(env, view, root, shape === "list-narrow")));
+    }
+    const graph =
+        shape === "across" ? ui.row({ key: "subagent-graph-across", justify: "center" }, [column(env, view, root, "root")]) : outline(env, view, root);
     return ui.col(PANEL, [header, ui.col(SCROLL, [graph])]);
 }
 
-module.exports = { render, width, fitsAcross, summary, CARD_W, SLOT_W };
+module.exports = { render, width, fitsAcross, layout, summary, CARD_W, SLOT_W };

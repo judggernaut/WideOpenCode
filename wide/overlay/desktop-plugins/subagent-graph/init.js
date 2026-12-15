@@ -17,9 +17,6 @@ function getView() {
 }
 
 const PANEL = "main";
-// While something runs, the family is listed again every few ticks, for a subagent the app learned
-// of without a change to a session the graph already follows.
-const RELIST_TICKS = 3;
 
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
@@ -30,17 +27,15 @@ module.exports = plugin.defineWindow((ctx) => {
     const System = ctx.GetService("System");
     const Tabs = ctx.GetService("Tabs");
     const Theme = ctx.GetService("Theme");
-    // Window-half redraw signal: a tick of the clock, or a family listed again.
+    // Window-half redraw signal: a tick of the clock, a routed session arriving, a pick in the list.
     const changed = ctx.CreateSignal();
     const state = machine.new();
 
-    // Each shown session's family, by the routed session's id: listing every session the app holds
-    // is the costly read, so it happens once per family and again only when the family may have grown.
-    /** @type {Map<string, string[]>} */
-    const families = new Map();
+    // Routed sessions a render asked for before the app held them.
+    /** @type {Set<string>} */
+    const awaited = new Set();
     // Whether the last drawn graph had a card running or waiting: what the clock ticks for.
     let live = false;
-    let ticks = 0;
     // The time the cards count up to. Read from the system only as the clock ticks (with a fire of
     // `changed`), never in a render, so a frame built twice gives the same cards.
     let now = System.Now();
@@ -56,63 +51,65 @@ module.exports = plugin.defineWindow((ctx) => {
                 task.delay(1, () => dispatch({ type: "tick", visible: visible(), running: live }));
             } else if (effect.type === "redraw") {
                 now = System.Now();
-                ticks += 1;
-                if (ticks % RELIST_TICKS === 0) {
-                    families.clear();
-                }
                 changed.Fire();
             }
         }
     }
 
+    // The routed session's family, listed from the sessions the app holds on every render. It is not
+    // kept between renders: the app loads a session's subagents after the session itself and says so
+    // only through this list, so a family kept from an earlier render would stay one card.
     /** @param {string} routed */
     function family(routed) {
-        const cached = families.get(routed);
-        if (cached) {
-            return cached;
-        }
         const session = Sessions.Get(routed);
-        const listed = session ? tree.familyIds(Sessions.List({ directory: session.directory }), routed) : [];
+        if (!session) {
+            // A window restored with the panel open asks before the app holds the routed session.
+            awaited.add(routed);
+            return [];
+        }
+        // Every session of the window's server, not only the routed session's directory: a subagent
+        // can run in another one (a worktree, a parent folder) and still belongs on the graph.
+        const listed = tree.familyIds(Sessions.List(), routed);
         // A session the listing does not hold yet (just created) still gets its own card.
-        const ids = listed.length > 0 || !session ? listed : [routed];
-        families.set(routed, ids);
-        return ids;
+        return listed.length > 0 ? listed : [routed];
     }
 
-    // A subagent that joins a family the graph shows: list that family again.
+    // The routed session arriving after a render asked for it.
     Sessions.Changed.Connect((session) => {
-        const parent = session ? session.parentId : undefined;
-        if (!session || !parent) {
-            return;
-        }
-        let grew = false;
-        for (const [routed, ids] of families) {
-            if (ids.includes(parent) && !ids.includes(session.id)) {
-                families.delete(routed);
-                grew = true;
-            }
-        }
-        // The cached family is plugin state a render reads: its change is announced like any other.
-        if (grew) {
+        if (session && awaited.delete(session.id)) {
             changed.Fire();
         }
     });
 
-    // Only the routed session's family is kept.
-    Sessions.RoutedChanged.Connect(() => {
-        if (families.size > 0) {
-            families.clear();
-            changed.Fire();
-        }
-    });
+    // What the user picked in the list a large family is shown as: which statuses, in what order.
+    /** @type {{ filter: tree.ListFilter, order: tree.ListOrder }} */
+    const list = { filter: "all", order: "tree" };
 
     const env = {
         I18n,
         Models,
         now: () => now,
+        list: () => list,
+        /** @param {tree.ListFilter} filter */
+        filter: (filter) => {
+            if (list.filter !== filter) {
+                list.filter = filter;
+                changed.Fire();
+            }
+        },
+        /** @param {tree.ListOrder} order */
+        order: (order) => {
+            if (list.order !== order) {
+                list.order = order;
+                changed.Fire();
+            }
+        },
         /** @param {string} sessionId */
         open: (sessionId) => {
-            Tabs.Open({ sessionId });
+            // On the session's own server: the window's default is not it for a server the app was
+            // pointed at rather than its own.
+            const session = Sessions.Get(sessionId);
+            Tabs.Open(session ? { sessionId, server: session.serverId } : { sessionId });
         },
     };
 
@@ -142,8 +139,12 @@ module.exports = plugin.defineWindow((ctx) => {
             // it changed builds nothing.
             /** @type {(string | number)[]} */
             const stamp = [];
+            const ids = family(routed);
+            // The family's size is part of it: a routed session the app did not hold a moment ago
+            // has no card to read a version from.
+            stamp.push(ids.length);
             const root = tree.build(
-                family(routed),
+                ids,
                 routed,
                 (id) => {
                     const session = Sessions.Get(id);
@@ -173,13 +174,13 @@ module.exports = plugin.defineWindow((ctx) => {
             }
 
             const view_ = getView();
-            const fits = root ? view_.fitsAcross(root, props.width) : true;
+            const layout = view_.layout(root, props.width);
             const version = [
                 stamp.join(","),
                 changed.Version(),
                 I18n.Locale().id,
                 Theme.Current().id,
-                fits,
+                layout,
                 view.reducedMotion,
             ].join("|");
             return view.Memo(`subagent-graph:${routed}`, version, () => view_.render(env, view, props, root));
