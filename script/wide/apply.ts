@@ -78,6 +78,22 @@ for (const channel of ["dev", "beta", "prod"]) {
   }
 }
 
+// WideOpenCode feature: the subagent graph, a built-in desktop plugin (Lane A, Psychoscript JS). We own the folder
+// entirely, and the desktop build embeds every `packages/desktop/plugins/<id>/` that has a `plugin.toml`, so copying the
+// files is all it takes: there is no upstream file to edit. See wide/SUBAGENT-GRAPH.md.
+const SUBAGENT_GRAPH_FILES = [
+  "plugin.toml",
+  "init.js",
+  "tree.js",
+  "machine.js",
+  "view.js",
+  "locales/en.json",
+  "icons/graph.svg",
+]
+for (const file of SUBAGENT_GRAPH_FILES) {
+  OVERLAY[`wide/overlay/desktop-plugins/subagent-graph/${file}`] = `packages/desktop/plugins/subagent-graph/${file}`
+}
+
 // Targeted, line-level edits to upstream-owned files. Keep each `find` string
 // long enough to be unique within its file.
 const EDITS: Edit[] = [
