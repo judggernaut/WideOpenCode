@@ -65,6 +65,22 @@ test("the release publishes on the CLI build alone and never on a dry run", asyn
   expect(release.if).toContain("inputs.dry_run != true")
 })
 
+test("the CLI embeds the web app a job before it builds", async () => {
+  const workflow = Bun.YAML.parse(
+    await Bun.file(new URL("../../.github/workflows/wide-release.yml", import.meta.url)).text(),
+  )
+  // The CLI build throws without the Rune web bundle: it must come from the `web` job, never be skipped.
+  expect(workflow.jobs.cli.needs).toEqual(["plan", "web"])
+  const web = JSON.stringify(workflow.jobs.web.steps)
+  expect(web).toContain("script/wide/verify.ts")
+  expect(web).toContain("wasm32-unknown-unknown")
+  expect(web).toContain("scripts/web.ps1 -NoServe")
+  const cli = workflow.jobs.cli.steps
+  const build = cli.find((step: { name?: string }) => step.name === "Build CLI (all targets)")
+  expect(build.env.OPENCODE_WEB_DIR).toBe("${{ runner.temp }}/web")
+  expect(JSON.stringify(cli)).not.toContain("skip-web-ui")
+})
+
 test("the desktop build is the Rune app under this fork's identity, with this fork's CLI", async () => {
   const workflow = Bun.YAML.parse(
     await Bun.file(new URL("../../.github/workflows/wide-release.yml", import.meta.url)).text(),
