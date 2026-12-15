@@ -133,6 +133,13 @@ attached when they succeed, and a failed desktop build does not block publicatio
 carries a warning. To add the missing desktop assets afterwards, run the workflow with `rebuild`:
 it builds again and adds or replaces the assets of the existing release.
 
+**The CLI needs the web app.** The CLI serves the Rune app in a browser (`wideopencode web`) and
+embeds that bundle when it is compiled; the build throws without it. The `web` job builds it first
+(Rust for `wasm32-unknown-unknown`, `wasm-bindgen-cli` at the version `packages/desktop/Cargo.lock`
+names, then `packages/desktop/scripts/web.ps1`), the way upstream's `release.yml` does, and the
+`cli` job reads it through `OPENCODE_WEB_DIR`. A failed `web` job therefore stops the release. Do
+not work around one with `--skip-web-ui`: that ships a CLI with no web UI.
+
 This follows the version on our synced development branch, not upstream's GitHub Releases listing
 or its separate 1.x stream. It does not promise that the captured commit is the upstream release tag.
 The Bun version comes from the captured commit's `packageManager` field.
