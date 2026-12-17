@@ -268,17 +268,19 @@ pub fn view(s: &App, p: &Pal) -> El {
 
     let auto_active = *s.route == Route::Automations && !s.settings_open();
     let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false);
+    let home = action_btn(p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), s.home_shown());
     let search = action_btn(p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false);
     let automations = action_btn(p, "nav-automations", &crate::automations::CLOCK, t!("automations.title"), auto_active);
-    let settings_btn = action_btn(p, "nav-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), s.settings_open());
     let actions = col()
         .key("nav-sessions-actions")
         .w_full()
         .gap(3.0)
         .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
+        .child(home.on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        }))
         .child(search.on_press(App::open_session_search))
-        .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
-        .child(settings_btn.on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)));
+        .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)));
 
     // 2 pt right padding centres the 24 pt options button 14 pt from the edge, on the rows' status
     // column (a 16 pt slot inside ROW_END_PAD's 6 pt).
