@@ -223,6 +223,23 @@ impl ComposerHost for App {
             .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))
             .or_else(|| self.slash_active().map(|id| format!("command-{id}")))
     }
+    fn composer_active_popup(&self) -> Option<&'static str> {
+        let suggest = self.kernel.slots.get(&crate::suggestions::SUGGEST);
+        if suggest.search.focused {
+            return None;
+        }
+        if self.mention_query().is_some() {
+            Some("mentions")
+        } else if suggest.state.directory().is_some()
+            && !crate::mentions::directory::paths(self).is_empty()
+        {
+            Some("directory")
+        } else if suggest.state.commands().is_some() {
+            Some("commands")
+        } else {
+            None
+        }
+    }
     fn composer_edit(&self) -> &TextEdit {
         rune::Tracked::untracked(&self.composer)
     }
@@ -505,9 +522,6 @@ impl ComposerHost for App {
     fn composer_before_editor(&self, p: &Pal) -> Option<El> {
         crate::dictation::preview(self, p)
     }
-    fn composer_below_toolbar(&self, p: &Pal) -> Option<El> {
-        crate::dictation::status(self, p)
-    }
     fn composer_held_height(&self) -> Option<f32> {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
@@ -663,7 +677,12 @@ impl App {
             }
             return true;
         }
-        if self.shortcut(ev, tx) || (self.pickers().open().is_none() && self.picker_key(ev, tx)) || self.history_key(ev, tx) {
+        if self.shortcut(ev, tx)
+            || (!crate::keys::yields_to_layout_text(ev, tx)
+                && self.pickers().open().is_none()
+                && self.picker_key(ev, tx))
+            || self.history_key(ev, tx)
+        {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -682,8 +701,11 @@ pub(super) fn picker_trigger(s: &App, p: &Pal, kind: Kind, label: &str, color: C
 pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
     let dir = info.map_or(String::new(), |i| s.tilde(crate::servers::runtime::active(s), &i.directory));
     let live = s.live();
+    let connected = live && !crate::reconnect::down(s) && !crate::launch::offline(s);
+    let conn_label = if connected { t!("dialog.provider.connected") } else { t!("rune.send.disconnected") };
     row()
         .key("status")
+        .role("contentinfo")
         .h(28.0)
         .px(16.0)
         .gap(12.0)
@@ -691,7 +713,7 @@ pub(super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
         .child(icon(&ic::FOLDER, 14.0).color(p.icon_faint))
         .child(text(dir).font(UI_SMALL).color(p.faint).truncate_fade())
         .child(spacer())
-        .child(el().size(6.0, 6.0).radius(3.0).fill(if live { p.success } else { p.icon_faint }))
+        .child(el().role("status").label_static(conn_label).size(6.0, 6.0).radius(3.0).fill(if live { p.success } else { p.icon_faint }))
         .child(text((*s.diag.status).clone()).font(UI_SMALL).color(p.faint))
 }
 

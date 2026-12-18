@@ -357,7 +357,7 @@ fn build_pill(
         None if preview_only => status.map(|st| cut(tail_box().child(in_slot(st)))),
         None => {
             let close_uid = m.uid.to_owned();
-            let close = row().key(format!("sec-close-{}", m.uid)).role("button").label_static(t!("common.closeTab")).focusable(true)
+            let close = row().key(format!("sec-close-{}", m.uid)).role("button").label(close_tab_label(&m.face.title)).focusable(true)
                 .absolute(0.0, 0.0).size(SLOT, SLOT).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
                 .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&close_uid, tx))
                 .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
@@ -452,6 +452,15 @@ pub(super) fn preview_tab(
     wrap
 }
 
+fn close_tab_label(title: &str) -> String {
+    let word = t!("common.closeTab");
+    if title.is_empty() {
+        word.to_owned()
+    } else {
+        format!("{word} {title}")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_tab_row(
     s: &App,
@@ -478,7 +487,10 @@ fn build_tab_row(
         .label(m.face.title.clone())
         .focus_selected(m.active)
         .focus_inset(p);
-    if m.muted || show_draft {
+    if m.active {
+        r = r.controls("panel-body");
+    }
+    if m.raw_mark.is_some() || m.muted || show_draft {
         r = r.description(super::super::pins::row_description(m.raw_mark, m.muted, show_draft));
     }
     r = r
@@ -521,8 +533,14 @@ fn build_tab_row(
         .h(row_h + super::REACH * 2.0)
         .py(super::REACH)
         .motion(super::GLIDE)
-        .transition(super::tab_transition(ctx.reduced_motion))
-        .matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid))
+        .transition(super::tab_transition(ctx.reduced_motion));
+    // A layout switch flies a tab between the titlebar's strip and the sidebar. A tab that just
+    // moved within the list (into or out of a section) has no partner to fly from: it fades out
+    // where it was and in where it lands (`row_motion`).
+    if !place.moved {
+        slot = slot.matched(format!("{}-{}", crate::view::tab_strip::MATCHED, m.uid));
+    }
+    slot = slot
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &focus_uid, &focus_anchor, focused, tx);
         })
@@ -567,7 +585,7 @@ pub(super) fn tab_row(
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
-        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare),
+        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),
     )
