@@ -293,6 +293,7 @@ pub struct BrowserHost {
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
     shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
+    pub(crate) sequence_pending: std::sync::atomic::AtomicBool,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) profile_dir: Option<PathBuf>,
@@ -414,6 +415,7 @@ impl BrowserHost {
             waker: None,
             message_waker: None,
             shell_shortcut: None,
+            sequence_pending: std::sync::atomic::AtomicBool::new(false),
             socket_override: None,
             profile_dir: None,
             caps: EngineCaps::Unknown,
@@ -591,10 +593,6 @@ impl BrowserHost {
         self.caps.preview()
     }
 
-    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
-        self.shell_shortcut = Some(check);
-    }
-
     /// Whether this build has any way to run an engine: a download source, a trust rule for an
     /// installed version, or an explicit engine/socket override in the environment.
     pub fn engine_configured() -> bool {
@@ -754,11 +752,11 @@ impl BrowserHost {
         self.shared_probe.load().connected
     }
 
+    // Sender caching is intentionally omitted: `run_client_forwarder` only exits on `Shutdown` or
+    // when every `client_tx` drops, so a cached clone would pin it after background disconnects.
     pub(crate) fn send(&self, msg: HostMsg) {
-        let guard = self.lock_shared();
-        if let Some(tx) = guard.outbox() {
-            tx.send(msg).ok();
-        }
+        if !self.is_connected() && matches!(msg, HostMsg::MouseMove { leave: false, .. } | HostMsg::Wheel { .. }) { return; }
+        if let Some(tx) = self.lock_shared().outbox() { tx.send(msg).ok(); }
     }
 }
 

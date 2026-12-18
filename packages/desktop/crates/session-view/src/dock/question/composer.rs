@@ -7,8 +7,8 @@ mod inner;
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col};
 
 use super::shared::{
-    CustomInputSpec, build_custom_input, dock_fade, max_dock_h, options_scroll, press_option,
-    set_modality, wrap_body_card,
+    CustomInputSpec, build_custom_input, dock_fade, hover_option, max_dock_h, options_scroll,
+    press_option, set_modality, wrap_body_card,
 };
 use super::composer_fold;
 use super::*;
@@ -44,7 +44,7 @@ fn active_option<S: DockHost>(
     }
 }
 
-pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
+pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: std::rc::Rc<BoundRequest>) -> Vec<El> {
     let (tab, _) = place(s, f);
     let (field, multi, k) = (&f.fields[tab], f.multi(tab), f.key(tab));
     let editing_here = editing(s, f, tab);
@@ -75,7 +75,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
         .flatten();
     let prob = (checked == Some(tab)).then(|| problem(s, f, tab)).flatten();
     let details = build_details(p, tab, max, text_of, minimized, markdown_el, prob);
-    let header = composer_fold::header(s, p, f, tab, details, minimized, live);
+    let header = composer_fold::header(s, p, f, &bound, tab, details, minimized, live);
 
     let (first_has_desc, options) = if !minimized && n > 0 {
         let list = rows(field);
@@ -94,24 +94,20 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
                 active,
                 header_tint,
             },
-            &|answers| answers.on_key(|s: &mut S, ev, tx| key(s, ev, tx)),
+            &|answers| {
+                let b = std::rc::Rc::clone(&bound);
+                answers.on_key(move |s: &mut S, ev, tx| key_for(s, &b, ev, tx))
+            },
             &|row_el, i| {
+                let b_hover = std::rc::Rc::clone(&bound);
+                let b_press = std::rc::Rc::clone(&bound);
                 row_el
                     .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
-                        if inside
-                            && let Some(f) = asking(s)
-                            && !editing(s, &f, place(s, &f).0)
-                        {
-                            step(
-                                &mut dock(s, &f).state,
-                                Event::Highlight {
-                                    option: i,
-                                    modality: InputModality::Pointer,
-                                },
-                            );
+                        if inside {
+                            hover_option(s, &b_hover, i);
                         }
                     })
-                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, i, tx))
+                    .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, &b_press, i, tx))
             },
         );
         // Negative inline margins reach 6 pt from card edges (`question-answer-composer.css:93-105`).
@@ -151,6 +147,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
         s,
         p,
         f,
+        &bound,
         tab,
         live,
         CustomInputSpec {
@@ -169,17 +166,19 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
                     mark_custom_active(d, &k, multi);
                 }
             },
-            on_key: typed_key::<S>,
+            on_key: typed_key_with::<S>,
         },
     );
     let custom_mark = (n > 0).then(|| {
         let btn = custom_mark_face(p, multi, custom_chosen, mark_shown, reduced);
         if live && mark_shown && has_text {
-            btn.on_key(|s: &mut S, ev, tx| {
+            let b_key = std::rc::Rc::clone(&bound);
+            let b_press = std::rc::Rc::clone(&bound);
+            btn.on_key(move |s: &mut S, ev, tx| {
                 if enter(ev) != Some(Enter::Submit) {
                     return false;
                 }
-                if let Some(f) = asking(s) {
+                if let Some(f) = asking_for(s, &b_key) {
                     if !busy(s, &f) {
                         try_submit_key(s, &f, tx, next);
                     }
@@ -187,8 +186,8 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
                 }
                 false
             })
-            .on_press(|s: &mut S, _tx: &mut Tx| {
-                let Some(f) = asking(s) else { return };
+            .on_press(move |s: &mut S, _tx: &mut Tx| {
+                let Some(f) = asking_for(s, &b_press) else { return };
                 s.dock().note_interacted(&f.id);
                 let (tab, _) = place(s, &f);
                 if !has_typed_text(s, &f, tab, true) {
@@ -210,8 +209,9 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
 
     let advance_btn = advance_button_face(p, f.last(tab), live);
     let advance_btn = if live {
-        advance_btn.on_press(|s: &mut S, tx: &mut Tx| {
-            if let Some(f) = asking(s) {
+        let b_adv = std::rc::Rc::clone(&bound);
+        advance_btn.on_press(move |s: &mut S, tx: &mut Tx| {
+            if let Some(f) = asking_for(s, &b_adv) {
                 next(s, &f, tx)
             }
         })
@@ -228,11 +228,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
         advance_btn,
     );
     if live && allow_custom {
+        let b_foot = std::rc::Rc::clone(&bound);
         footer = footer
             .preserve_focus_on_press(true)
             .press_on_down()
-            .on_press(|s: &mut S, tx: &mut Tx| {
-                let Some(f) = asking(s) else { return };
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                let Some(f) = asking_for(s, &b_foot) else { return };
                 s.dock().note_interacted(&f.id);
                 let (tab, _) = place(s, &f);
                 s.composer_edit_mut().focused = false;
@@ -248,7 +249,16 @@ pub fn face<S: DockHost>(s: &S, p: &Pal, f: &Form) -> Vec<El> {
 
 /// Composer question dock keys (`listKeys` + `nav`, `packages/app/src/session/requests/session-question-dock-classic.tsx:346-465,524-530`, `opencode#67989`, `opencode#68047`).
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(f) = asking(s) else { return false };
+    let Some(bound) = s.dock().rendered_for(DockKind::Question) else { return false };
+    key_for(s, &bound, ev, tx)
+}
+
+fn key_for<S: DockHost>(s: &mut S, bound: &BoundRequest, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(f) = asking_for(s, bound) else { return false };
+    key_with(s, f, ev, tx)
+}
+
+fn key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (tab, _) = place(s, &f);
     let editing_here = editing(s, &f, tab) || tx.focused() == Some("q-input");
     if !editing_here && !focus_in_dock(tx.focused()) {
@@ -429,8 +439,7 @@ pub(super) fn land<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 }
 
 /// Composer custom-field keys (`session-question-dock-classic.tsx:880-942`).
-fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(f) = asking(s) else { return false };
+fn typed_key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (tab, _) = place(s, &f);
     if busy(s, &f) {
         return is_busy_key(ev, tx);
