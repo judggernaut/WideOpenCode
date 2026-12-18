@@ -10,8 +10,8 @@ pub mod layout_editor;
 pub mod list;
 pub mod model;
 pub(crate) mod pin_drag;
-mod row;
-mod row_actions;
+pub(crate) mod row;
+pub(crate) mod row_actions;
 pub mod source;
 pub(crate) mod subagents;
 pub mod tabs;
@@ -68,12 +68,13 @@ struct NavInputStamp {
     prefs_gen: u64,
     heard: u64,
     unread_gen: u64,
+    owners_ver: u64,
     now_min: i64,
     locale: &'static str,
 }
 
 #[derive(PartialEq, Eq)]
-struct NavCacheStamp {
+pub(crate) struct NavCacheStamp {
     rest: NavInputStamp,
     route: CellVer,
     settings_open: bool,
@@ -116,6 +117,7 @@ pub(crate) struct ReplyPruneStamp {
     project_sandboxes_ver: u64,
     prefs_gen: u64,
     unread_gen: u64,
+    owners_ver: u64,
     menus_unread_gen: u64,
 }
 
@@ -457,6 +459,7 @@ pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
         project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         prefs_gen: crate::session_menu::preferences::current_generation(),
         unread_gen: crate::session_menu::unread::current_generation(),
+        owners_ver: crate::plugin_host::services::session::owners::version(s),
         menus_unread_gen: s
             .kernel
             .slots
@@ -560,7 +563,7 @@ fn can_fast_path_selection(
     true
 }
 
-fn read_cache_stamp(s: &App) -> NavCacheStamp {
+pub(crate) fn read_cache_stamp(s: &App) -> NavCacheStamp {
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
     NavCacheStamp {
@@ -599,6 +602,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
             prefs_gen: crate::session_menu::preferences::current_generation(),
             heard: s.browser_heard_stamp(),
             unread_gen: crate::session_menu::unread::current_generation(),
+            owners_ver: crate::plugin_host::services::session::owners::version(s),
             now_min,
             locale: opencode_i18n::locale().id(),
         },
@@ -672,8 +676,11 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             next_input.selected = next_selected;
             let next_input = Rc::new(next_input);
             let next_list = Rc::new(
-                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
-                    .unwrap_or_else(|| view_model::project(&next_input, nav_settings)),
+                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref()).unwrap_or_else(|| {
+                    let mut list = view_model::project(&next_input, nav_settings);
+                    list.relocated = view_model::relocated(&prev.list, &list);
+                    list
+                }),
             );
             prev.stamp = stamp;
             prev.route = next_route;
@@ -701,7 +708,11 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             return (Rc::clone(&prev.input), Rc::clone(&prev.list));
         }
     }
-    let list = Rc::new(view_model::project(&input, nav_settings));
+    let mut list = view_model::project(&input, nav_settings);
+    if let Some(prev) = nav_state.view_cache.borrow().as_ref() {
+        list.relocated = view_model::relocated(&prev.list, &list);
+    }
+    let list = Rc::new(list);
     *nav_state.view_cache.borrow_mut() = Some(NavCached {
         stamp,
         sessions_structural,
