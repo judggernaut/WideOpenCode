@@ -51,8 +51,8 @@ pub(crate) use impl_app_field_methods;
 macro_rules! impl_app_spawn_reply_job {
     ($job:ty, $exec:path, $apply:path) => {
         fn spawn_job(&mut self, job: $job) {
-            self.job(move |srv| {
-                let reply = $exec(srv, job);
+            self.job_async(move |srv| async move {
+                let reply = $exec(&srv, job).await;
                 Box::new(move |s: &mut crate::App, tx: &mut rune::Tx| $apply(s, reply, tx)) as crate::jobs::Apply
             });
         }
@@ -269,6 +269,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::tips::TipsFeature);
     b.with_feature(&crate::new_worktree::WorkspaceToolsFeature);
     b.with_feature(&crate::tabs::navigation::NavigationFeature);
+    b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
     b.with_feature(&crate::view::sidebar::selection::SidebarSelectionFeature);
     b.with_feature(&crate::tabs::snooze::SnoozeFeature);
     b.with_feature(&crate::tabs::strip_motion::StripMotionFeature);
